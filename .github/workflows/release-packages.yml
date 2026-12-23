@@ -172,6 +172,6 @@ jobs:
 
           gh release create "$GITHUB_REF_NAME" release-dist/* \
             --repo Necron666759/AutoRecord-AVSI \
-            --title "Auto Record — Audio/Video Stream Interceptor 1.1.2" \
+            --title "Auto Record — Audio/Video Stream Interceptor 1.1.3" \
             --latest \
             --notes-file release-notes.md
