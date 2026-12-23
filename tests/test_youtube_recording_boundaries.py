@@ -41,18 +41,20 @@ class FakeSession:
 def load_helpers(path):
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
-    wanted = {
+    required = {
         "_video_identity",
         "_is_new_video",
         "_wait_for_video_title",
         "wait_for_video_end",
         "_drain_audio_output_after_end",
     }
+    optional = {"_pulse_sink_latency_seconds", "_stop_parec_capture"}
     functions = [
         node for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name in wanted
+        if isinstance(node, ast.FunctionDef) and node.name in required | optional
     ]
-    if {node.name for node in functions} != wanted:
+    found = {node.name for node in functions}
+    if not required <= found:
         raise AssertionError(f"Missing recording-boundary helpers in {path}")
     module = ast.Module(body=functions, type_ignores=[])
     clock = FakeClock()
@@ -61,7 +63,8 @@ def load_helpers(path):
         "sys": sys,
         "GeckoSession": object,
         "_ELEMENT_GEOMETRY_SCRIPT": "metadata-script",
-        "AUDIO_OUTPUT_DRAIN_SECONDS": 2.5,
+        "subprocess": __import__("subprocess"),
+        "signal": __import__("signal"),
     }
     exec(compile(module, str(path), "exec"), namespace)
     return source, namespace, clock
@@ -207,7 +210,11 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
             with self.subTest(path=path.relative_to(ROOT)):
                 _, helpers, clock = load_helpers(path)
                 session = FakeSession([])
-                helpers["_drain_audio_output_after_end"](session)
+                if path.name == "auto_record_youtube.py":
+                    helpers["_pulse_sink_latency_seconds"] = lambda _source: None
+                    helpers["_drain_audio_output_after_end"](session, "unavailable.monitor")
+                else:
+                    helpers["_drain_audio_output_after_end"](session)
                 self.assertEqual(clock.now, 2.5)
                 self.assertEqual(len(session.scripts), 1)
                 self.assertIn("el.pause()", session.scripts[0])
