@@ -59,6 +59,7 @@ from __future__ import annotations
 import argparse
 import collections
 import configparser
+import ctypes
 import json
 import os
 import re
@@ -222,18 +223,88 @@ def _autorecord_pid_is_alive(pid: int) -> bool:
     return True
 
 
+def _windows_profile_lock_is_held(profile_dir: Path) -> bool | None:
+    """Проверяет реальную блокировку Firefox parent.lock через LockFileEx.
+
+    True  — другой процесс удерживает блокировку;
+    False — файл свободен (или отсутствует);
+    None  — проверить безопасно не удалось, каталог оставляем.
+    """
+    lock_file = profile_dir / "parent.lock"
+    if not lock_file.exists():
+        return False
+    if lock_file.is_symlink() or not lock_file.is_file():
+        return None
+
+    class OVERLAPPED(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p),
+            ("InternalHigh", ctypes.c_void_p),
+            ("Offset", ctypes.c_uint32),
+            ("OffsetHigh", ctypes.c_uint32),
+            ("hEvent", ctypes.c_void_p),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+    ]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.LockFileEx.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(OVERLAPPED),
+    ]
+    kernel32.LockFileEx.restype = ctypes.c_int
+    kernel32.UnlockFileEx.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.POINTER(OVERLAPPED),
+    ]
+    kernel32.UnlockFileEx.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+
+    handle = kernel32.CreateFileW(
+        str(lock_file), 0x80000000, 0x00000007, None, 3, 0x00000080, None
+    )
+    invalid_handle = ctypes.c_void_p(-1).value
+    if handle in (None, invalid_handle):
+        error = ctypes.get_last_error()
+        # Sharing violation означает, что Firefox держит файл открытым.
+        return True if error == 32 else None
+
+    overlapped = OVERLAPPED()
+    try:
+        # LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY.
+        if not kernel32.LockFileEx(handle, 0x00000003, 0, 1, 0,
+                                   ctypes.byref(overlapped)):
+            error = ctypes.get_last_error()
+            return True if error == 33 else None
+        kernel32.UnlockFileEx(handle, 0, 1, 0, ctypes.byref(overlapped))
+        return False
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _autorecord_profile_is_running(profile_dir: Path) -> bool | None:
+    """Возвращает True только при подтверждённой блокировке профиля Firefox."""
+    try:
+        return _windows_profile_lock_is_held(profile_dir)
+    except (OSError, AttributeError, ctypes.ArgumentError):
+        # Не удаляем данные, если Windows API вернул неоднозначную ошибку.
+        return None
+
+
 def cleanup_autorecord_firefox_profiles() -> None:
-    """Удаляет только старые одноразовые копии AutoRecord.
+    """Удаляет осиротевшие одноразовые копии профиля AutoRecord.
 
-    Постоянный кэш профиля и пользовательские профили Firefox не затрагиваются.
-    Новые временные каталоги содержат PID-файл владельца: пока процесс жив,
-    каталог не удаляется. Старые каталоги без такого файла (созданные
-    предыдущими версиями) удаляются только после 24 часов и при отсутствии
-    стандартных Firefox lock-файлов.
+    Каталоги с PID-маркером проверяются при каждом запуске: живой владелец
+    защищает каталог, а после его завершения удаление разрешено только если
+    Firefox больше не удерживает parent.lock. Старые каталоги без маркера
+    сохраняются на 24 часа и затем проходят ту же проверку блокировки.
 
-    Временные профили запускаются через geckodriver с явным -profile и не
-    требуют регистрации в profiles.ini. Поэтому функция намеренно не
-    переписывает profiles.ini и не меняет список пользовательских профилей.
+    Постоянный кэш CACHE_ROOT/firefox_profile и пользовательские профили
+    Firefox не находятся под этим шаблоном и никогда не удаляются.
     """
     cutoff = time.time() - 24 * 60 * 60
     temp_root = Path(tempfile.gettempdir())
@@ -241,14 +312,8 @@ def cleanup_autorecord_firefox_profiles() -> None:
         try:
             if not stale_dir.is_dir() or stale_dir.is_symlink():
                 continue
-            owner_file = stale_dir / ".autorecord-owner"
-            try:
-                age_reference = owner_file.stat().st_mtime if owner_file.is_file() else stale_dir.stat().st_mtime
-            except OSError:
-                continue
-            if age_reference > cutoff:
-                continue
 
+            owner_file = stale_dir / ".autorecord-owner"
             if owner_file.is_file():
                 try:
                     owner_pid = int(owner_file.read_text(encoding="ascii").strip())
@@ -257,18 +322,27 @@ def cleanup_autorecord_firefox_profiles() -> None:
                     continue
                 if _autorecord_pid_is_alive(owner_pid):
                     continue
+            else:
+                # Старые каталоги без PID-маркера удаляем только через сутки.
+                if stale_dir.stat().st_mtime > cutoff:
+                    continue
 
             profile_dir = stale_dir / "profile"
-            if any((profile_dir / name).exists()
-                   for name in ("lock", ".parentlock", "parent.lock")):
+            if not profile_dir.is_dir():
+                shutil.rmtree(stale_dir)
+                print(f"Удалён осиротевший временный профиль Firefox: {stale_dir}")
                 continue
+
+            in_use = _autorecord_profile_is_running(profile_dir)
+            if in_use is not False:
+                continue
+
             shutil.rmtree(stale_dir)
-            print(f"Удалён старый временный профиль Firefox: {stale_dir}")
+            print(f"Удалён осиротевший временный профиль Firefox: {stale_dir}")
         except FileNotFoundError:
             continue
         except OSError as exc:
             print(f"WARNING: не удалось удалить временный профиль {stale_dir}: {exc}", file=sys.stderr)
-
 
 
 # Скачиваемые бинарники (geckodriver, ffmpeg) — по требованию ТЗ хранятся
