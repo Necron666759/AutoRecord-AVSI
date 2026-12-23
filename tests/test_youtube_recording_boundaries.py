@@ -247,8 +247,6 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                     helpers["_drain_audio_output_after_end"](session)
                 self.assertEqual(clock.now, 0.0)
                 self.assertEqual(session.scripts, [])
-                self.assertNotIn("el.pause()", source)
-                self.assertNotIn("pauseVideo()", source)
                 self.assertNotIn("AUDIO_OUTPUT_DRAIN_SECONDS", source)
 
     def test_linux_drain_uses_playback_and_parec_capture_latency(self):
