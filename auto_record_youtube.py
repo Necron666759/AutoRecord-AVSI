@@ -243,12 +243,34 @@ const domTitle = document.querySelector(
 const jsonLdTitles = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
     .map(node => { try { const data = JSON.parse(node.textContent); return data.name || data.headline || ''; } catch (_) { return ''; } });
 let title = '';
-// Accept a title only when its metadata carries the same video ID as
-// the active watch URL. DOM/meta titles can lag behind SPA navigation.
-for (const candidate of [
+// First prefer title fields tied to the exact video ID. During YouTube SPA
+// navigation, player metadata can lag behind the URL or temporarily be empty.
+const titleCandidates = [
     playerData.video_id === videoId ? playerData.title : '',
     details.videoId === videoId ? details.title : ''
-]) {
+];
+// The active watch renderer is a useful fallback when the player API omits
+// its title. Never use document.title: it can remain stale across SPA changes.
+const watchTitle = document.querySelector(
+    'ytd-watch-metadata h1 yt-formatted-string, ' +
+    'h1.ytd-watch-metadata yt-formatted-string, ' +
+    'h1.title yt-formatted-string'
+);
+if (watchTitle) titleCandidates.push(watchTitle.textContent || '');
+for (const selector of ['meta[name="title"]', 'meta[property="og:title"]']) {
+    const meta = document.querySelector(selector);
+    if (meta) titleCandidates.push(meta.getAttribute('content') || '');
+}
+// Some YouTube layouts expose the current title in their VideoObject JSON-LD.
+for (const node of document.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+        const data = JSON.parse(node.textContent || '{}');
+        if (data && typeof data === 'object') {
+            titleCandidates.push(data.name || data.headline || '');
+        }
+    } catch (_) {}
+}
+for (const candidate of titleCandidates) {
     const cleaned = cleanTitle(candidate);
     if (!isGenericTitle(cleaned)) { title = cleaned; break; }
 }
@@ -463,13 +485,13 @@ def _stop_parec_capture(parec_proc, timeout=10):
 
 
 def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
-    """Ждёт название именно того ролика, который был обнаружен первым."""
+    """Wait for a stable title belonging to the newly detected YouTube item."""
     deadline = time.monotonic() + timeout
     expected_id = (info.get("videoId") or "").strip()
     expected_src = (info.get("src") or "").strip()
-    # The initial snapshot may contain a stale DOM/page title from the prior
-    # YouTube SPA item. Re-read metadata and accept only a matching identity.
     info["title"] = ""
+    last_title = ""
+    stable_samples = 0
     while time.monotonic() < deadline:
         time.sleep(poll_interval)
         try:
@@ -488,11 +510,23 @@ def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
                 break
             if refreshed_id and not expected_id:
                 info["videoId"] = refreshed_id
-            if (refreshed.get("title") or "").strip():
-                info["title"] = refreshed["title"]
-                return info["title"]
+            candidate_title = (refreshed.get("title") or "").strip()
+            if not candidate_title:
+                last_title = ""
+                stable_samples = 0
+                continue
+            if candidate_title == last_title:
+                stable_samples += 1
+            else:
+                last_title = candidate_title
+                stable_samples = 1
+            # Require repeated identical snapshots: the first DOM update
+            # after SPA navigation can still briefly show the previous title.
+            if stable_samples >= 3:
+                info["title"] = candidate_title
+                return candidate_title
         except Exception:
-            # Временная ошибка WebDriver не должна прерывать запись.
+            # A transient WebDriver error must not abort recording.
             continue
     return (info.get("title") or "").strip()
 
