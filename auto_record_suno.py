@@ -165,9 +165,20 @@ def cleanup_autorecord_firefox_profiles() -> None:
         except (OSError, configparser.Error) as exc:
             print(f"WARNING: не удалось очистить profiles.ini Firefox: {exc}", file=sys.stderr)
 
-    # Удаляем старые одноразовые копии; постоянный кэш не затрагиваем.
+    # Удаляем только явно заброшенные одноразовые копии: не моложе 24 часов
+    # и без lock-файлов. Это защищает параллельно работающий экземпляр программы.
+    cutoff = time.time() - 24 * 60 * 60
     for stale_dir in Path(tempfile.gettempdir()).glob("auto_record_suno_profile_*"):
-        shutil.rmtree(stale_dir, ignore_errors=True)
+        try:
+            if stale_dir.stat().st_mtime > cutoff:
+                continue
+            profile_dir = stale_dir / "profile"
+            if any((profile_dir / lock_name).exists()
+                   for lock_name in ("lock", ".parentlock", "parent.lock")):
+                continue
+            shutil.rmtree(stale_dir, ignore_errors=True)
+        except OSError:
+            continue
 
 
 # --------------------------------------------------------------------------
