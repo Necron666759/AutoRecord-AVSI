@@ -314,7 +314,6 @@ def _pulse_sink_latency_seconds(monitor_source):
     suffix = ".monitor"
     if not monitor_source or not monitor_source.endswith(suffix):
         return None
-    sink_name = monitor_source[:-len(suffix)]
     try:
         result = subprocess.run(
             ["pactl", "list", "sources"],
