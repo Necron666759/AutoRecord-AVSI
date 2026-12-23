@@ -383,7 +383,7 @@ def _parse_pulse_monitor_latency(
                 except ValueError:
                     target_source = None
             elif stripped.startswith("Buffer Latency:"):
-                buffer_latency = latency_usec(stripped, "Buffer Latency:")
+                buffer_latency = latency_usec(stripped)
             elif stripped.startswith("Source Latency:"):
                 source_latency = latency_usec(stripped)
         if target_source == source_index:
