@@ -141,11 +141,14 @@ jobs:
           cat > release-notes.md <<'RELEASE_NOTES'
           # Auto Record — What's New and Fixed in Version 1.1.2
 
-          ## YouTube Recording and File Naming
+          ## YouTube Recording Boundaries and Duplicate Detection
 
-          - **Reliable YouTube title detection:** Fixed an issue where recordings could be saved using the generic `YouTube_<ID>` filename because the actual video title was not yet available when recording started.
-          - **Delayed metadata handling:** Added automatic retry logic that waits for the active YouTube video's title to become available before generating the recording filename.
-          - **Cross-platform consistency:** Applied the fix to all three application entry points: the shared implementation, Linux AppImage, and Windows version.
+          - **Automatic recording termination on video changes:** Recording now stops when YouTube switches to another video, using the active `videoId` to reliably identify the original recording.
+          - **Media stream fallback detection:** Added media stream URL monitoring as an additional mechanism for detecting video changes when the video identifier is temporarily unavailable.
+          - **More accurate recording timeout:** Player state is checked every 250 ms. The fallback timeout is calculated using the remaining video duration, eliminating the previous unconditional 10-second extension.
+          - **Duplicate recording prevention:** The same YouTube video is no longer recorded repeatedly after a timeout. The recorder waits for a genuinely new video before starting another capture.
+          - **Reliable video title association:** Fixed a metadata race condition that could cause a recording to receive the title of the next video instead of the video originally detected.
+          - **Cross-platform consistency:** Applied all fixes to the shared implementation, Linux AppImage, and Windows version.
 
           ## Release Assets
 
