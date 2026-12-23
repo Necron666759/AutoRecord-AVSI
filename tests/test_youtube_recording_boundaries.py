@@ -236,8 +236,8 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
 
         class Result:
             stdout = (
-                "Sink #0\\n    Name: alsa_output.test\\n"
-                "    Latency: 125000 usec, configured 200000 usec\\n"
+                "Source #0\n    Name: alsa_output.test.monitor\n"
+                "    Latency: 125000 usec, configured 200000 usec\n"
             )
 
         try:
