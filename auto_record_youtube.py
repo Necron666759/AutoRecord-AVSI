@@ -395,25 +395,6 @@ def record_and_save_video(
     is_video = container is not None and container.kind == "video"
 
     out_suffix = output_suffix_for_container(container_id) if not is_video else container.extension
-    # YouTube fills its title metadata asynchronously after playback starts.
-    # The first playing <video> snapshot is therefore not authoritative.
-    # Re-query the live player for a short grace period before falling back
-    # to the video ID; otherwise valid videos get names like YouTube_<id>.
-    title_deadline = time.monotonic() + 8.0
-    while not (info.get("title") or "").strip() and time.monotonic() < title_deadline:
-        time.sleep(0.25)
-        try:
-            refreshed = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
-            if refreshed is not None:
-                # Keep the original playing video snapshot, but accept title
-                # and ID updates from the same active player.
-                if (refreshed.get("title") or "").strip():
-                    info["title"] = refreshed["title"]
-                if refreshed.get("videoId"):
-                    info["videoId"] = refreshed["videoId"]
-        except Exception:
-            pass
-
     # YouTube may populate title metadata only after playback begins.
     detected_title = _wait_for_video_title(session, info)
     if not detected_title:
