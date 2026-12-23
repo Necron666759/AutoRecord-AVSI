@@ -221,30 +221,40 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                 self.assertIn("pauseVideo()", session.scripts[0])
                 self.assertNotIn("AUDIO_OUTPUT_DRAIN_SECONDS", source)
 
-    def test_linux_drain_uses_measured_firefox_sink_input_latency(self):
+    def test_linux_drain_uses_playback_and_parec_capture_latency(self):
         path = ROOT / "auto_record_youtube.py"
         _, helpers, _ = load_helpers(path)
-        sinks = "Sink #7\n    Name: auto_record_suno_capture_123\n"
+        sinks = "Sink #7\\n    Name: auto_record_suno_capture_123\\n"
         sink_inputs = (
-            "Sink Input #42\n    Sink: 7\n"
-            "    Latency: 125000 usec, configured 200000 usec\n"
-            "Sink Input #43\n    Sink: 2\n"
-            "    Latency: 900000 usec, configured 900000 usec\n"
+            "Sink Input #42\\n    Sink: 7\\n"
+            "    Latency: 125000 usec, configured 200000 usec\\n"
+            "Sink Input #43\\n    Sink: 2\\n"
+            "    Latency: 900000 usec, configured 900000 usec\\n"
         )
+        sources = "Source #4\\n    Name: auto_record_suno_capture_123.monitor\\n"
+        source_outputs = (
+            "Source Output #10\\n    Source: 4\\n"
+            "    Buffer Latency: 400000 usec\\n"
+            "    Source Latency: 10000 usec\\n"
+            "Source Output #11\\n    Source: 2\\n"
+            "    Buffer Latency: 900000 usec\\n"
+            "    Source Latency: 10000 usec\\n"
+        )
+        parse = helpers["_parse_pulse_monitor_latency"]
         self.assertAlmostEqual(
-            helpers["_parse_pulse_monitor_latency"](
-                "auto_record_suno_capture_123.monitor", sinks, sink_inputs
+            parse(
+                "auto_record_suno_capture_123.monitor",
+                sinks, sink_inputs, sources, source_outputs,
             ),
-            0.125,
+            0.410,
         )
         self.assertIsNone(
-            helpers["_parse_pulse_monitor_latency"](
-                "missing.monitor", sinks, sink_inputs
-            )
+            parse("missing.monitor", sinks, sink_inputs, sources, source_outputs)
         )
         self.assertEqual(
-            helpers["_parse_pulse_monitor_latency"](
-                "auto_record_suno_capture_123.monitor", sinks, ""
+            parse(
+                "auto_record_suno_capture_123.monitor",
+                sinks, "", sources, "",
             ),
             0.0,
         )
