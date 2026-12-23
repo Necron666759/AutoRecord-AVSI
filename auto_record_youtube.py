@@ -480,6 +480,23 @@ def record_and_save_video(
             "попыток; использую идентификатор видео.",
             file=sys.stderr,
         )
+    # Метаданные могли обновиться уже после первоначального обнаружения.
+    # Не запускаем захват, если YouTube успел переключиться на другой ролик.
+    current_info = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
+    if current_info is None:
+        raise RuntimeError("YouTube сменил видео до начала записи; повторно обнаруживаю активный ролик.")
+    original_id = (info.get("videoId") or "").strip()
+    current_id = (current_info.get("videoId") or "").strip()
+    original_src = (info.get("src") or "").strip()
+    current_src = (current_info.get("src") or "").strip()
+    changed_video = (
+        original_id and current_id and original_id != current_id
+    ) or (
+        not (original_id and current_id)
+        and original_src and current_src and original_src != current_src
+    )
+    if changed_video:
+        raise RuntimeError("YouTube сменил видео до начала записи; повторно обнаруживаю активный ролик.")
     session._autorecord_last_video_identity = _video_identity(info)
     out_name = args.out_name or sanitize_filename(detected_title)
     print(f"Обнаружено видео: \"{detected_title}\"")
