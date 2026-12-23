@@ -40,6 +40,7 @@ auto_record_youtube.py — сетка цветных прямоугольных 
 
 from __future__ import annotations
 
+import os
 import queue
 import signal
 import subprocess
@@ -62,6 +63,11 @@ LOG_BG = "#101418"
 LOG_FG = "#c9d1d9"
 
 DISPLAY_SERVER_VALUES = ("auto", "x11", "wayland")
+
+# Дочерний Python-процесс пишет stdout в PIPE, а не в терминал.
+# Без этого флага stdout буферизуется блоками и строки лога могут
+# появляться в GUI только после остановки/завершения записи.
+_WORKER_ENV = {**os.environ, "PYTHONUNBUFFERED": "1"}
 
 
 class RecorderGUI(tk.Tk):
@@ -711,7 +717,7 @@ class RecorderGUI(tk.Tk):
         try:
             self.proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1,
+                text=True, bufsize=1, env=_WORKER_ENV,
             )
         except OSError as exc:
             messagebox.showerror(self._t("start_failed_title"), str(exc))
