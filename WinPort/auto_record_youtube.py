@@ -64,6 +64,7 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 from pathlib import Path
 
 # --- переиспользуем проверенную логику запуска Firefox/изоляции звука ---
@@ -216,8 +217,8 @@ const el = document.querySelector('video');
 if (!el) return null;
 const rect = el.getBoundingClientRect();
 
-// YouTube is a single-page app: document.title can remain just "YouTube"
-// after navigation. Prefer metadata belonging to the active player.
+// YouTube is a single-page app: the page title can remain stale after
+// navigation. Prefer metadata belonging to the active player.
 // Prefer data from the live player instance. ytInitialPlayerResponse can
 // remain stale while YouTube's SPA is switching to the next video.
 let playerResponse = null;
@@ -231,21 +232,22 @@ try {
 } catch (_) {}
 playerResponse = playerResponse || window.ytInitialPlayerResponse || null;
 const details = (playerResponse && playerResponse.videoDetails) || {};
+const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
+// The watch URL is updated by YouTube's SPA navigation; playerData and
+// playerResponse can briefly describe the previous item during that transition.
+const videoId = urlVideoId || playerData.video_id || details.videoId || '';
 const cleanTitle = value => (value || '').replace(/\\s*-\\s*YouTube\\s*$/, '').trim();
 const isGenericTitle = value => !value || /^(youtube|home|)$/.test(value.toLowerCase());
 let title = '';
+// Never trust DOM/page titles here: they can still belong to the previous SPA item.
 for (const candidate of [
-    details.title,
-    playerData.title,
-    document.querySelector('meta[property="og:title"]')?.content,
-    document.title
+    playerData.video_id === videoId ? playerData.title : '',
+    details.videoId === videoId ? details.title : ''
 ]) {
     const cleaned = cleanTitle(candidate);
     if (!isGenericTitle(cleaned)) { title = cleaned; break; }
 }
-const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
-const videoId = playerData.video_id || details.videoId || urlVideoId || '';
-const playerDuration = Number(details.lengthSeconds);
+const playerDuration = details.videoId === videoId ? Number(details.lengthSeconds) : NaN;
 const duration = Number.isFinite(playerDuration) && playerDuration > 0
     ? playerDuration : (Number.isFinite(el.duration) ? el.duration : -1);
 return {
@@ -304,20 +306,11 @@ def _is_new_video(info, previous_identity):
 
 
 def _drain_audio_output_after_end(session):
-    """Pause the ended player; WASAPI capture.stop() performs stream shutdown."""
-    try:
-        session.execute_script("""
-            const el = document.querySelector('video');
-            if (el) el.pause();
-            const player = document.querySelector('ytd-player');
-            if (player && player.player_ && typeof player.player_.pauseVideo === 'function') {
-                player.player_.pauseVideo();
-            }
-        """)
-    except Exception:
-        # The ended event is authoritative; a transient WebDriver error must
-        # not prevent the capture processes from being finalized.
-        pass
+    """Leave the naturally ended player untouched; WASAPI capture.stop() shuts down capture."""
+    # The ended event already marks the playback boundary. Do not issue a
+    # second pause command before WASAPI capture is stopped; this can disturb
+    # the final audio buffers still being delivered by the browser.
+    return
 
 
 def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
@@ -325,7 +318,9 @@ def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
     deadline = time.monotonic() + timeout
     expected_id = (info.get("videoId") or "").strip()
     expected_src = (info.get("src") or "").strip()
-    while not (info.get("title") or "").strip() and time.monotonic() < deadline:
+    # The first snapshot can contain a stale title from the previous SPA item.
+    info["title"] = ""
+    while time.monotonic() < deadline:
         time.sleep(poll_interval)
         try:
             refreshed = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
@@ -343,6 +338,7 @@ def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
                 break
             if (refreshed.get("title") or "").strip():
                 info["title"] = refreshed["title"]
+                return info["title"]
             if refreshed_id and not expected_id:
                 info["videoId"] = refreshed_id
         except Exception:
@@ -414,6 +410,18 @@ def wait_for_video_end(
     poll_interval: float = 0.25,
 ) -> str:
     """Останавливает захват на конце исходного ролика или при смене YouTube videoId."""
+    capture_token = f"{time.monotonic():.9f}"
+    session.execute_script("""
+        const el = document.querySelector('video');
+        if (el && el.__autorecordEndedListener) {
+            el.removeEventListener('ended', el.__autorecordEndedListener);
+            el.__autorecordEndedListener = null;
+            el.__autorecordEndedCaptureToken = '';
+        }
+        window.__autorecordCaptureToken = arguments[0];
+        window.__autorecordEndedCaptureToken = '';
+        window.__autorecordEndedVideoId = '';
+    """, [capture_token])
     script = """
     const el = document.querySelector('video');
     if (!el) return null;
@@ -429,22 +437,42 @@ def wait_for_video_end(
     playerResponse = playerResponse || window.ytInitialPlayerResponse || null;
     const details = (playerResponse && playerResponse.videoDetails) || {};
     const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
-    const videoId = playerData.video_id || details.videoId || urlVideoId || '';
-    // Capture the ended event before YouTube resets/reuses the video element
-    // during an SPA transition to the next item.
-    if (el.__autorecordEndedListenerVideoId !== videoId) {
-        el.__autorecordEndedListenerVideoId = videoId;
-        el.addEventListener('ended', () => {
-            window.__autorecordEndedVideoId = videoId;
-        }, { once: true });
+    const videoId = urlVideoId || playerData.video_id || details.videoId || '';
+    // A capture-specific token prevents an ended event from a previous
+    // recording from terminating this one, even when YouTube reuses the
+    // same <video> element and temporarily exposes the same videoId.
+    const captureToken = window.__autorecordCaptureToken || '';
+    if (el.__autorecordEndedCaptureToken !== captureToken) {
+        if (el.__autorecordEndedListener) {
+            el.removeEventListener('ended', el.__autorecordEndedListener);
+        }
+        const listener = () => {
+            if (window.__autorecordCaptureToken === captureToken) {
+                let endedVideoId = new URLSearchParams(window.location.search).get('v') || '';
+                try {
+                    const currentPlayer = document.querySelector('ytd-player');
+                    const currentData = currentPlayer && currentPlayer.player_
+                        ? (currentPlayer.player_.getVideoData() || {}) : {};
+                    endedVideoId = endedVideoId || currentData.video_id || '';
+                } catch (_) {}
+                window.__autorecordEndedCaptureToken = captureToken;
+                window.__autorecordEndedVideoId = endedVideoId || videoId;
+            }
+        };
+        el.__autorecordEndedListener = listener;
+        el.__autorecordEndedCaptureToken = captureToken;
+        el.addEventListener('ended', listener, { once: true });
     }
     return {
         videoId: videoId,
+        endedCaptureToken: window.__autorecordEndedCaptureToken || '',
         endedVideoId: window.__autorecordEndedVideoId || '',
         src: el.currentSrc || el.src || '',
         ended: !!el.ended,
         currentTime: Number(el.currentTime) || 0,
-        duration: Number.isFinite(el.duration) ? el.duration : Number(details.lengthSeconds),
+        duration: Number.isFinite(el.duration) && el.duration > 0
+            ? el.duration
+            : (details.videoId === videoId ? Number(details.lengthSeconds) : 0),
     };
     """
     state = session.execute_script(script)
@@ -465,22 +493,29 @@ def wait_for_video_end(
     while True:
         state_id = (state.get("videoId") or "").strip()
         ended_video_id = (state.get("endedVideoId") or "").strip()
-        # The ended event can fire immediately before YouTube changes the
-        # active player ID; honor that event even if the SPA has already moved on.
-        if (video_id and ended_video_id == video_id) or state.get("ended"):
-            return "ended"
-        if video_id and state_id and state_id != video_id:
-            return "video_changed"
+        ended_capture_token = (state.get("endedCaptureToken") or "").strip()
+        # Only an event observed by this recording's listener is authoritative.
+        # A stale marker left by a previous capture must never stop this one.
         state_src = (state.get("src") or "").strip()
         try:
             state_time = float(state.get("currentTime") or 0.0)
         except (TypeError, ValueError):
             state_time = 0.0
+        if ended_capture_token == capture_token and video_id and ended_video_id == video_id:
+            return "ended"
+        if video_id and state_id and state_id != video_id:
+            return "video_changed"
         if (
             expected_src and state_src and state_src != expected_src
             and state_time <= 5.0
         ):
             return "video_changed"
+        if (
+            state.get("ended")
+            and (not video_id or not state_id or state_id == video_id)
+            and (not expected_src or not state_src or state_src == expected_src)
+        ):
+            return "ended"
         if time.monotonic() >= deadline:
             break
         time.sleep(poll_interval)
@@ -498,6 +533,25 @@ def wait_for_video_end(
 # --------------------------------------------------------------------------
 # Запись одного ролика
 # --------------------------------------------------------------------------
+
+def _wav_audio_frame_count(path):
+    """Return decoded PCM frame count; a WAV header alone is not audio."""
+    try:
+        with wave.open(str(path), "rb") as wav_file:
+            return wav_file.getnframes()
+    except (OSError, EOFError, wave.Error):
+        return 0
+
+
+def _wav_audio_duration(path):
+    """Return actual WAV duration using the sample rate stored in its header."""
+    try:
+        with wave.open(str(path), "rb") as wav_file:
+            rate = wav_file.getframerate()
+            return wav_file.getnframes() / rate if rate > 0 else 0.0
+    except (OSError, EOFError, wave.Error, ZeroDivisionError):
+        return 0.0
+
 
 def record_and_save_video(
     session: GeckoSession,
@@ -668,6 +722,19 @@ def record_and_save_video(
 
     if not raw_wav.exists() or raw_wav.stat().st_size == 0:
         raise RuntimeError("Аудиофайл записи пуст или не создан.")
+
+    audio_frames = _wav_audio_frame_count(raw_wav)
+    if audio_frames <= 0:
+        raw_wav.unlink(missing_ok=True)
+        raise RuntimeError(
+            "Захват звука не содержит ни одного PCM-кадра; пустой MP3/видеофайл "
+            "не будет создан и не будет засчитан как сохранённая запись."
+        )
+    audio_duration = _wav_audio_duration(raw_wav)
+    print(
+        f"Получено аудио: {audio_frames} PCM-кадров, "
+        f"{audio_duration:.3f}s (WAV до кодирования)."
+    )
 
     if capture is not None and getattr(capture, "total_frames", 0) > 0 and getattr(capture, "audible_frames", 1) == 0:
         print(

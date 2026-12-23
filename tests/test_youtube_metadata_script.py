@@ -45,7 +45,13 @@ class YouTubeMetadataScriptTests(unittest.TestCase):
                 source, waiter = load_title_waiter(path)
                 self.assertIn("window.ytInitialPlayerResponse", source)
                 self.assertIn("playerResponse.videoDetails", source)
-                self.assertIn('meta[property="og:title"]', source)
+                self.assertIn("playerData.video_id === videoId", source)
+                self.assertIn("details.videoId === videoId", source)
+                script_start = source.index("_ELEMENT_GEOMETRY_SCRIPT =")
+                script_body_start = source.index('"""', script_start) + 3
+                script_body_end = source.index('"""', script_body_start)
+                metadata_script = source[script_body_start:script_body_end]
+                self.assertNotIn("document.title", metadata_script)
                 self.assertIn("details.lengthSeconds", source)
                 self.assertIn("videoId: videoId", source)
                 self.assertIn("isGenericTitle(cleaned)", source)
@@ -54,7 +60,7 @@ class YouTubeMetadataScriptTests(unittest.TestCase):
                     {"title": "", "videoId": "_5jPscpSD5s"},
                     {"title": "Реальное название ролика", "videoId": "_5jPscpSD5s"},
                 ])
-                info = {"title": "", "videoId": "_5jPscpSD5s"}
+                info = {"title": "Старое название предыдущего ролика", "videoId": "_5jPscpSD5s"}
                 title = waiter(session, info, timeout=0.2, poll_interval=0.001)
                 self.assertEqual(title, "Реальное название ролика")
                 self.assertNotEqual(title, "YouTube__5jPscpSD5s")

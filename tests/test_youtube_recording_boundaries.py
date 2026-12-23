@@ -29,8 +29,10 @@ class FakeSession:
         self.last_snapshot = None
         self.scripts = []
 
-    def execute_script(self, script):
+    def execute_script(self, script, args=None):
         self.scripts.append(script)
+        if "__autorecordCaptureToken" in script and args:
+            return None
         try:
             self.last_snapshot = next(self.snapshots)
         except StopIteration:
@@ -47,6 +49,8 @@ def load_helpers(path):
         "_wait_for_video_title",
         "wait_for_video_end",
         "_drain_audio_output_after_end",
+        "_wav_audio_frame_count",
+        "_wav_audio_duration",
     }
     optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture"}
     functions = [
@@ -65,6 +69,7 @@ def load_helpers(path):
         "_ELEMENT_GEOMETRY_SCRIPT": "metadata-script",
         "subprocess": __import__("subprocess"),
         "signal": __import__("signal"),
+        "wave": __import__("wave"),
     }
     exec(compile(module, str(path), "exec"), namespace)
     return source, namespace, clock
@@ -120,6 +125,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                 session = FakeSession([{
                     "videoId": "second",
                     "endedVideoId": "first",
+                    "endedCaptureToken": "0.000000000",
                     "src": "https://media/second",
                     "currentTime": 0.1,
                     "duration": 180.0,
@@ -133,16 +139,40 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                     "ended",
                 )
 
+    def test_stale_ended_marker_from_previous_capture_is_ignored(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                session = FakeSession([{
+                    "videoId": "second",
+                    "endedVideoId": "first",
+                    "endedCaptureToken": "old-capture-token",
+                    "src": "https://media/second",
+                    "currentTime": 0.1,
+                    "duration": 1.0,
+                    "ended": False,
+                }])
+                self.assertEqual(
+                    helpers["wait_for_video_end"](
+                        session, 1.0, video_id="second",
+                        expected_src="https://media/second",
+                    ),
+                    "timeout",
+                )
+
     def test_all_platforms_prefer_live_player_metadata_over_stale_page_url(self):
         for path in YOUTUBE_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
                 source = path.read_text(encoding="utf-8")
                 self.assertIn(
-                    "const videoId = playerData.video_id || details.videoId || urlVideoId || '';",
+                    "const videoId = urlVideoId || playerData.video_id || details.videoId || '';",
                     source,
                 )
                 self.assertIn("player.player_.getPlayerResponse()", source)
                 self.assertIn("window.__autorecordEndedVideoId", source)
+                self.assertIn("playerData.video_id === videoId", source)
+                self.assertIn("window.__autorecordCaptureToken", source)
+                self.assertIn("endedCaptureToken", source)
 
     def test_src_change_is_fallback_when_video_id_is_unavailable_or_transient(self):
         for path in YOUTUBE_SCRIPTS:
@@ -205,7 +235,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                     "video_changed",
                 )
 
-    def test_audio_tail_boundary_pauses_player_without_fixed_delay(self):
+    def test_audio_tail_boundary_does_not_pause_ended_player(self):
         for path in YOUTUBE_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
                 source, helpers, clock = load_helpers(path)
@@ -216,9 +246,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                 else:
                     helpers["_drain_audio_output_after_end"](session)
                 self.assertEqual(clock.now, 0.0)
-                self.assertEqual(len(session.scripts), 1)
-                self.assertIn("el.pause()", session.scripts[0])
-                self.assertIn("pauseVideo()", session.scripts[0])
+                self.assertEqual(session.scripts, [])
                 self.assertNotIn("AUDIO_OUTPUT_DRAIN_SECONDS", source)
 
     def test_linux_drain_uses_playback_and_parec_capture_latency(self):
@@ -308,6 +336,27 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                     "timeout",
                 )
                 self.assertLessEqual(clock.now, 3.0)
+
+    def test_wav_header_without_pcm_frames_is_rejected(self):
+        import tempfile
+        import wave
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                with tempfile.TemporaryDirectory() as tmp:
+                    empty = Path(tmp) / "empty.wav"
+                    with wave.open(str(empty), "wb") as wav_file:
+                        wav_file.setnchannels(1)
+                        wav_file.setsampwidth(3)
+                        wav_file.setframerate(96000)
+                    self.assertEqual(helpers["_wav_audio_frame_count"](empty), 0)
+                    with wave.open(str(empty), "wb") as wav_file:
+                        wav_file.setnchannels(1)
+                        wav_file.setsampwidth(3)
+                        wav_file.setframerate(96000)
+                        wav_file.writeframes(bytes(3 * 960))
+                    self.assertEqual(helpers["_wav_audio_frame_count"](empty), 960)
+                    self.assertAlmostEqual(helpers["_wav_audio_duration"](empty), 0.01)
 
     def test_same_video_is_not_accepted_as_the_next_recording(self):
         for path in YOUTUBE_SCRIPTS:
