@@ -213,11 +213,12 @@ def _autorecord_pid_is_alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True
-    except OSError:
-        # На Windows некоторые версии возвращают WinError 87 для
-        # недействительного PID; в остальных неоднозначных случаях безопаснее
-        # не удалять каталог.
-        return sys.platform == "win32"
+    except OSError as exc:
+        # Windows сообщает ERROR_INVALID_PARAMETER (87) для несуществующего
+        # PID; ERROR_INVALID_HANDLE (6) также означает, что процесс уже исчез.
+        if sys.platform == "win32":
+            return getattr(exc, "winerror", None) not in (6, 87)
+        return False
     return True
 
 
