@@ -1635,6 +1635,8 @@ def main() -> int:
 
     setup_control_channel(args.control_stdin)
 
+    cleanup_autorecord_firefox_profiles()
+
     profile_path, firefox_binary, use_profile_copy = resolve_firefox_launch_plan(
         args.profile, args.firefox_binary, use_cache=not args.no_firefox_cache,
     )
@@ -1800,6 +1802,7 @@ def main() -> int:
         print("\nОстановлено пользователем (Ctrl+C).")
     finally:
         session.quit()
+        cleanup_autorecord_firefox_profiles()
 
     if not saved_tracks:
         print("ERROR: не удалось сохранить ни одного трека.", file=sys.stderr)
