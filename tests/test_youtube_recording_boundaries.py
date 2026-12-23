@@ -224,12 +224,12 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
     def test_linux_drain_uses_measured_firefox_sink_input_latency(self):
         path = ROOT / "auto_record_youtube.py"
         _, helpers, _ = load_helpers(path)
-        sinks = "Sink #7\\n    Name: auto_record_suno_capture_123\\n"
+        sinks = "Sink #7\n    Name: auto_record_suno_capture_123\n"
         sink_inputs = (
-            "Sink Input #42\\n    Sink: 7\\n"
-            "    Latency: 125000 usec, configured 200000 usec\\n"
-            "Sink Input #43\\n    Sink: 2\\n"
-            "    Latency: 900000 usec, configured 900000 usec\\n"
+            "Sink Input #42\n    Sink: 7\n"
+            "    Latency: 125000 usec, configured 200000 usec\n"
+            "Sink Input #43\n    Sink: 2\n"
+            "    Latency: 900000 usec, configured 900000 usec\n"
         )
         self.assertAlmostEqual(
             helpers["_parse_pulse_monitor_latency"](
