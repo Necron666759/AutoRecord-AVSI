@@ -213,25 +213,41 @@ const rect = el.getBoundingClientRect();
 // YouTube is a single-page app: document.title can remain just "YouTube"
 // after navigation. Prefer metadata belonging to the active player.
 let playerResponse = window.ytInitialPlayerResponse || null;
+let playerData = {};
 try {
     const player = document.querySelector('ytd-player');
-    if (!playerResponse && player && player.player_) {
-        playerResponse = player.player_.getPlayerResponse();
+    if (player && player.player_) {
+        playerResponse = playerResponse || player.player_.getPlayerResponse();
+        // getVideoData() is often populated before ytInitialPlayerResponse
+        // becomes visible to page scripts.
+        playerData = player.player_.getVideoData() || {};
     }
 } catch (_) {}
 const details = (playerResponse && playerResponse.videoDetails) || {};
-const cleanTitle = value => (value || '').replace(/\\s*-\\s*YouTube\\s*$/, '').trim();
+const cleanTitle = value => (typeof value === 'string' ? value : '')
+    .replace(/\\s*-\\s*YouTube\\s*$/, '').replace(/\\s+/g, ' ').trim();
 const isGenericTitle = value => !value || /^(youtube|home|)$/.test(value.toLowerCase());
+const domTitle = document.querySelector(
+    'ytd-watch-metadata h1 yt-formatted-string, ' +
+    'h1.ytd-watch-metadata yt-formatted-string, ' +
+    'h1.title yt-formatted-string, ' +
+    'meta[name="title"]'
+);
+const jsonLdTitles = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
+    .map(node => { try { const data = JSON.parse(node.textContent); return data.name || data.headline || ''; } catch (_) { return ''; } });
 let title = '';
 for (const candidate of [
     details.title,
+    playerData.title,
+    domTitle?.content || domTitle?.textContent,
     document.querySelector('meta[property="og:title"]')?.content,
+    ...jsonLdTitles,
     document.title
 ]) {
     const cleaned = cleanTitle(candidate);
     if (!isGenericTitle(cleaned)) { title = cleaned; break; }
 }
-const videoId = details.videoId ||
+const videoId = details.videoId || playerData.video_id ||
     new URLSearchParams(window.location.search).get('v') || '';
 const playerDuration = Number(details.lengthSeconds);
 const duration = Number.isFinite(playerDuration) && playerDuration > 0
@@ -361,11 +377,34 @@ def record_and_save_video(
     is_video = container is not None and container.kind == "video"
 
     out_suffix = output_suffix_for_container(container_id) if not is_video else container.extension
+    # YouTube fills its title metadata asynchronously after playback starts.
+    # The first playing <video> snapshot is therefore not authoritative.
+    # Re-query the live player for a short grace period before falling back
+    # to the video ID; otherwise valid videos get names like YouTube_<id>.
+    title_deadline = time.monotonic() + 8.0
+    while not (info.get("title") or "").strip() and time.monotonic() < title_deadline:
+        time.sleep(0.25)
+        try:
+            refreshed = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
+            if refreshed is not None:
+                # Keep the original playing video snapshot, but accept title
+                # and ID updates from the same active player.
+                if (refreshed.get("title") or "").strip():
+                    info["title"] = refreshed["title"]
+                if refreshed.get("videoId"):
+                    info["videoId"] = refreshed["videoId"]
+        except Exception:
+            pass
+
     detected_title = (info.get("title") or "").strip()
     if not detected_title:
         video_id = (info.get("videoId") or "").strip()
         detected_title = f"YouTube_{video_id}" if video_id else "YouTube_video"
-        print("WARNING: название ролика не найдено в метаданных; использую идентификатор видео.", file=sys.stderr)
+        print(
+            "WARNING: YouTube не предоставил название ролика после повторных "
+            "попыток; использую идентификатор видео.",
+            file=sys.stderr,
+        )
     out_name = args.out_name or sanitize_filename(detected_title)
     print(f"Обнаружено видео: \"{detected_title}\"")
 
