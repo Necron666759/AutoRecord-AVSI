@@ -59,6 +59,7 @@ class YouTubeMetadataScriptTests(unittest.TestCase):
                 session = FakeSession([
                     {"title": "", "videoId": "_5jPscpSD5s"},
                     {"title": "Реальное название ролика", "videoId": "_5jPscpSD5s"},
+                    {"title": "Реальное название ролика", "videoId": "_5jPscpSD5s"},
                 ])
                 info = {"title": "Старое название предыдущего ролика", "videoId": "_5jPscpSD5s"}
                 title = waiter(session, info, timeout=0.2, poll_interval=0.001)
