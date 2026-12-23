@@ -303,11 +303,8 @@ def _is_new_video(info, previous_identity):
     return identity != previous_identity
 
 
-AUDIO_OUTPUT_DRAIN_SECONDS = 2.5
-
-
 def _drain_audio_output_after_end(session):
-    """Pause the ended player and let already-rendered audio leave the output buffer."""
+    """Pause the ended player; WASAPI capture.stop() performs stream shutdown."""
     try:
         session.execute_script("""
             const el = document.querySelector('video');
@@ -321,7 +318,6 @@ def _drain_audio_output_after_end(session):
         # The ended event is authoritative; a transient WebDriver error must
         # not prevent the capture processes from being finalized.
         pass
-    time.sleep(AUDIO_OUTPUT_DRAIN_SECONDS)
 
 
 def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
