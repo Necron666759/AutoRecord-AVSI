@@ -552,6 +552,16 @@ def _wav_audio_frame_count(path):
         return 0
 
 
+def _wav_audio_duration(path):
+    """Return actual WAV duration using the sample rate stored in its header."""
+    try:
+        with wave.open(str(path), "rb") as wav_file:
+            rate = wav_file.getframerate()
+            return wav_file.getnframes() / rate if rate > 0 else 0.0
+    except (OSError, EOFError, wave.Error, ZeroDivisionError):
+        return 0.0
+
+
 def record_and_save_video(
     session: GeckoSession,
     args: argparse.Namespace,
@@ -729,7 +739,7 @@ def record_and_save_video(
             "Захват звука не содержит ни одного PCM-кадра; пустой MP3/видеофайл "
             "не будет создан и не будет засчитан как сохранённая запись."
         )
-    audio_duration = audio_frames / RAW_CAPTURE_RATE
+    audio_duration = _wav_audio_duration(raw_wav)
     print(
         f"Получено аудио: {audio_frames} PCM-кадров, "
         f"{audio_duration:.3f}s (WAV до кодирования)."
