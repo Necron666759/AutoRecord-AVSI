@@ -653,13 +653,6 @@ def record_and_save_video(
     else:
         print("WARNING: не удалось определить длительность видео заранее.", file=sys.stderr)
 
-    if is_video:
-        try_maximize_and_fullscreen(session)
-        geom = get_video_screen_geometry(session)
-        print(f"Область захвата экрана: {geom['capture_width']}x{geom['capture_height']} "
-              f"@ ({geom['capture_x']},{geom['capture_y']})  "
-              f"(нативное разрешение видео: {geom.get('videoWidth')}x{geom.get('videoHeight')})")
-
     raw_wav, final_video_only, _provisional_out = _build_paths(
         dest_dir, provisional_name, is_video, container_id,
     )
@@ -694,6 +687,13 @@ def record_and_save_video(
             f"Аудиозахват запущен через {time.monotonic() - capture_detected_at:.3f}s "
             f"после обнаружения (currentTime={detected_at:.3f}s)."
         )
+        if is_video:
+            try_maximize_and_fullscreen(session)
+            geom = get_video_screen_geometry(session)
+            print(f"Область захвата экрана: {geom['capture_width']}x{geom['capture_height']} "
+                  f"@ ({geom['capture_x']},{geom['capture_y']})  "
+                  f"(нативное разрешение видео: {geom.get('videoWidth')}x{geom.get('videoHeight')})")
+
         title_wait_started = time.monotonic()
         detected_title = _wait_for_video_title(session, info)
         title_wait_elapsed = time.monotonic() - title_wait_started
@@ -775,17 +775,17 @@ def record_and_save_video(
                     ffmpeg_audio_proc.kill()
         wait_video_capture(ffmpeg_video_proc, timeout=15)
 
-    if ffmpeg_audio_proc is not None and ffmpeg_audio_proc.returncode not in (0, None):
-        raise RuntimeError(
-            f"ffmpeg завершился с ошибкой при захвате звука (код {ffmpeg_audio_proc.returncode}) "
-            "— запись не удалась, см. вывод ffmpeg выше."
-        )
-
     if capture_error is not None:
         raw_wav.unlink(missing_ok=True)
         if final_video_only is not None:
             final_video_only.unlink(missing_ok=True)
         raise capture_error
+
+    if ffmpeg_audio_proc is not None and ffmpeg_audio_proc.returncode not in (0, None):
+        raise RuntimeError(
+            f"ffmpeg завершился с ошибкой при захвате звука (код {ffmpeg_audio_proc.returncode}) "
+            "— запись не удалась, см. вывод ffmpeg выше."
+        )
 
     # Allocate the final user-facing name only after capture handles are closed.
     final_raw_wav, final_video_only_path, final_out = _build_paths(
