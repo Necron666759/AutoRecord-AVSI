@@ -247,6 +247,7 @@ return {
     readyState: el.readyState,
     paused: !!el.paused,
     ended: !!el.ended,
+    currentTime: Number(el.currentTime) || 0,
     src: el.currentSrc || el.src || '',
     title: title,
     videoId: videoId,
@@ -264,15 +265,57 @@ return {
 
 
 def _video_identity(info):
-    """Stable identity for the currently playing YouTube item."""
+    """Identity combines YouTube ID with the active media source."""
     if not info:
         return ""
-    return (info.get("videoId") or info.get("src") or "").strip()
+    video_id = (info.get("videoId") or "").strip()
+    src = (info.get("src") or "").strip()
+    if video_id and src:
+        return f"{video_id}::{src}"
+    return video_id or src
 
 
 def _is_new_video(info, previous_identity):
     identity = _video_identity(info)
-    return bool(identity) and identity != previous_identity
+    if not identity or identity == previous_identity:
+        return False
+
+    video_id = (info.get("videoId") or "").strip()
+    src = (info.get("src") or "").strip()
+    previous_id, separator, previous_src = (previous_identity or "").partition("::")
+
+    # A reused/stale YouTube ID is not enough to identify an item. Accept a
+    # changed media source as a new item only at the start of playback; this
+    # avoids treating a mid-stream source refresh as a new video.
+    if separator and video_id and video_id == previous_id:
+        try:
+            current_time = float(info.get("currentTime") or 0.0)
+        except (TypeError, ValueError):
+            current_time = 0.0
+        return bool(src and previous_src and src != previous_src and current_time <= 5.0)
+
+    return identity != previous_identity
+
+
+AUDIO_OUTPUT_DRAIN_SECONDS = 2.5
+
+
+def _drain_audio_output_after_end(session):
+    """Pause the ended player and let already-rendered audio leave the output buffer."""
+    try:
+        session.execute_script("""
+            const el = document.querySelector('video');
+            if (el) el.pause();
+            const player = document.querySelector('ytd-player');
+            if (player && player.player_ && typeof player.player_.pauseVideo === 'function') {
+                player.player_.pauseVideo();
+            }
+        """)
+    except Exception:
+        # The ended event is authoritative; a transient WebDriver error must
+        # not prevent the capture processes from being finalized.
+        pass
+    time.sleep(AUDIO_OUTPUT_DRAIN_SECONDS)
 
 
 def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
@@ -290,7 +333,11 @@ def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
             refreshed_src = (refreshed.get("src") or "").strip()
             if expected_id and refreshed_id and refreshed_id != expected_id:
                 break
-            if not expected_id and expected_src and refreshed_src and refreshed_src != expected_src:
+            try:
+                refreshed_time = float(refreshed.get("currentTime") or 0.0)
+            except (TypeError, ValueError):
+                refreshed_time = 0.0
+            if expected_src and refreshed_src and refreshed_src != expected_src and refreshed_time <= 5.0:
                 break
             if (refreshed.get("title") or "").strip():
                 info["title"] = refreshed["title"]
@@ -426,7 +473,14 @@ def wait_for_video_end(
         if video_id and state_id and state_id != video_id:
             return "video_changed"
         state_src = (state.get("src") or "").strip()
-        if expected_src and state_src and state_src != expected_src and (not video_id or not state_id):
+        try:
+            state_time = float(state.get("currentTime") or 0.0)
+        except (TypeError, ValueError):
+            state_time = 0.0
+        if (
+            expected_src and state_src and state_src != expected_src
+            and state_time <= 5.0
+        ):
             return "video_changed"
         if time.monotonic() >= deadline:
             break
@@ -492,11 +546,16 @@ def record_and_save_video(
     current_id = (current_info.get("videoId") or "").strip()
     original_src = (info.get("src") or "").strip()
     current_src = (current_info.get("src") or "").strip()
-    changed_video = (
-        original_id and current_id and original_id != current_id
-    ) or (
-        not (original_id and current_id)
-        and original_src and current_src and original_src != current_src
+    try:
+        current_time = float(current_info.get("currentTime") or 0.0)
+    except (TypeError, ValueError):
+        current_time = 0.0
+    changed_video = bool(
+        (original_id and current_id and original_id != current_id)
+        or (
+            original_src and current_src and original_src != current_src
+            and current_time <= 5.0
+        )
     )
     if changed_video:
         raise RuntimeError("YouTube сменил видео до начала записи; повторно обнаруживаю активный ролик.")
@@ -558,6 +617,8 @@ def record_and_save_video(
             if stop_event is not None:
                 stop_event.set()
         print(f"Событие окончания: {reason}")
+        if reason == "ended":
+            _drain_audio_output_after_end(session)
 
     finally:
         print("Останавливаю захват...")
