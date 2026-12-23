@@ -227,6 +227,10 @@ try {
 } catch (_) {}
 playerResponse = playerResponse || window.ytInitialPlayerResponse || null;
 const details = (playerResponse && playerResponse.videoDetails) || {};
+const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
+// The watch URL is updated by YouTube's SPA navigation; playerData and
+// playerResponse can briefly describe the previous item during that transition.
+const videoId = urlVideoId || playerData.video_id || details.videoId || '';
 const cleanTitle = value => (typeof value === 'string' ? value : '')
     .replace(/\\s*-\\s*YouTube\\s*$/, '').replace(/\\s+/g, ' ').trim();
 const isGenericTitle = value => !value || /^(youtube|home|)$/.test(value.toLowerCase());
@@ -239,19 +243,15 @@ const domTitle = document.querySelector(
 const jsonLdTitles = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
     .map(node => { try { const data = JSON.parse(node.textContent); return data.name || data.headline || ''; } catch (_) { return ''; } });
 let title = '';
+// Accept a title only when its metadata carries the same video ID as
+// the active watch URL. DOM/meta titles can lag behind SPA navigation.
 for (const candidate of [
-    details.title,
-    playerData.title,
-    domTitle?.content || domTitle?.textContent,
-    document.querySelector('meta[property="og:title"]')?.content,
-    ...jsonLdTitles,
-    document.title
+    playerData.video_id === videoId ? playerData.title : '',
+    details.videoId === videoId ? details.title : ''
 ]) {
     const cleaned = cleanTitle(candidate);
     if (!isGenericTitle(cleaned)) { title = cleaned; break; }
 }
-const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
-const videoId = playerData.video_id || details.videoId || urlVideoId || '';
 const playerDuration = Number(details.lengthSeconds);
 const duration = Number.isFinite(playerDuration) && playerDuration > 0
     ? playerDuration : (Number.isFinite(el.duration) ? el.duration : -1);
@@ -478,7 +478,10 @@ def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
     deadline = time.monotonic() + timeout
     expected_id = (info.get("videoId") or "").strip()
     expected_src = (info.get("src") or "").strip()
-    while not (info.get("title") or "").strip() and time.monotonic() < deadline:
+    # The initial snapshot may contain a stale DOM/page title from the prior
+    # YouTube SPA item. Re-read metadata and accept only a matching identity.
+    info["title"] = ""
+    while time.monotonic() < deadline:
         time.sleep(poll_interval)
         try:
             refreshed = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
@@ -498,6 +501,9 @@ def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
                 info["title"] = refreshed["title"]
             if refreshed_id and not expected_id:
                 info["videoId"] = refreshed_id
+            if (refreshed.get("title") or "").strip():
+                info["title"] = refreshed["title"]
+                return info["title"]
         except Exception:
             # Временная ошибка WebDriver не должна прерывать запись.
             continue
