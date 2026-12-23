@@ -102,14 +102,14 @@ def cleanup_autorecord_firefox_profiles(
             profile_dir = stale_dir / "profile"
             if not profile_dir.is_dir():
                 shutil.rmtree(stale_dir)
-                print(f"Удалён осиротевший временный профиль Firefox: {stale_dir}")
+                print(f"Removed orphaned temporary Firefox profile: {stale_dir}")
                 continue
 
             if _autorecord_profile_is_running(profile_dir) is not False:
                 continue
 
             shutil.rmtree(stale_dir)
-            print(f"Удалён осиротевший временный профиль Firefox: {stale_dir}")
+            print(f"Removed orphaned temporary Firefox profile: {stale_dir}")
         except FileNotFoundError:
             continue
         except OSError as exc:
