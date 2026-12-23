@@ -1,0 +1,31 @@
+name: Windows Firefox profile cleanup tests
+
+on:
+  pull_request:
+    paths:
+      - "WinPort/auto_record_suno.py"
+      - "WinPort/firefox_profile_cleanup.py"
+      - "WinPort/tests/**"
+      - ".github/workflows/windows-profile-cleanup-tests.yml"
+  push:
+    paths:
+      - "WinPort/auto_record_suno.py"
+      - "WinPort/firefox_profile_cleanup.py"
+      - "WinPort/tests/**"
+      - ".github/workflows/windows-profile-cleanup-tests.yml"
+
+jobs:
+  unit-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run cleanup unit tests
+        working-directory: WinPort
+        run: python -m unittest discover -s tests -v
