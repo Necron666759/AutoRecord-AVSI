@@ -121,6 +121,114 @@ FIREFOX_PROFILE_CACHE_DIR = Path.home() / ".cache" / "auto_record_suno" / "firef
 FIREFOX_BINARY_CACHE_FILE = Path.home() / ".cache" / "auto_record_suno" / "firefox_binary_path.txt"
 
 
+def _autorecord_pid_is_alive(pid: int) -> bool:
+    """Проверяет, существует ли процесс-владелец временного профиля."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        # При неоднозначной ошибке безопаснее сохранить каталог.
+        return True
+    return True
+
+
+def _autorecord_profile_is_running(profile_dir: Path) -> bool | None:
+    """Проверяет, использует ли живой Firefox именно этот временный профиль.
+
+    На Linux проверяем аргументы процессов /proc. Это позволяет отличить
+    оставшиеся после аварии lock-файлы от реально работающего Firefox.
+    Если /proc недоступен, используем lock-файлы консервативно.
+    """
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return any((profile_dir / name).exists()
+                   for name in ("lock", ".parentlock", "parent.lock"))
+
+    try:
+        expected = os.fsencode(str(profile_dir.resolve()))
+    except OSError:
+        return None
+
+    try:
+        proc_entries = list(proc_root.iterdir())
+    except OSError:
+        return None
+
+    for proc_dir in proc_entries:
+        if not proc_dir.name.isdigit():
+            continue
+        try:
+            cmdline = (proc_dir / "cmdline").read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except PermissionError:
+            # Не можем доказать отсутствие процесса — не удаляем профиль.
+            return None
+        if expected in cmdline:
+            return True
+    return False
+
+
+def cleanup_autorecord_firefox_profiles() -> None:
+    """Удаляет только осиротевшие одноразовые копии AutoRecord.
+
+    Постоянный кэш ~/.cache/auto_record_suno/firefox_profile и профили
+    пользователя Firefox не затрагиваются. Новые копии имеют PID-маркер:
+    пока процесс AutoRecord жив, каталог сохраняется. После аварийного
+    завершения каталог удаляется при следующем запуске, если ни один Firefox
+    больше не использует его. Для старых копий без маркера сохраняется
+    защитная выдержка 24 часа.
+
+    Временные профили запускаются через geckodriver с явным -profile и не
+    требуют регистрации в profiles.ini; этот файл и Profile Groups здесь
+    никогда не изменяются.
+    """
+    legacy_cutoff = time.time() - 24 * 60 * 60
+    temp_root = Path(tempfile.gettempdir())
+
+    for stale_dir in temp_root.glob("auto_record_suno_profile_*"):
+        try:
+            if not stale_dir.is_dir() or stale_dir.is_symlink():
+                continue
+
+            owner_file = stale_dir / ".autorecord-owner"
+            if owner_file.is_file():
+                try:
+                    owner_pid = int(owner_file.read_text(encoding="ascii").strip())
+                except (OSError, ValueError):
+                    # Неизвестный владелец — безопаснее оставить каталог.
+                    continue
+                if _autorecord_pid_is_alive(owner_pid):
+                    continue
+            else:
+                # Старые каталоги без PID-маркера удаляем только через сутки.
+                if stale_dir.stat().st_mtime > legacy_cutoff:
+                    continue
+
+            profile_dir = stale_dir / "profile"
+            if not profile_dir.is_dir():
+                shutil.rmtree(stale_dir, ignore_errors=True)
+                continue
+
+            in_use = _autorecord_profile_is_running(profile_dir)
+            if in_use is not False:
+                continue
+
+            shutil.rmtree(stale_dir)
+            print(f"Удалён осиротевший временный профиль Firefox: {stale_dir}")
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            print(
+                f"WARNING: не удалось удалить временный профиль {stale_dir}: {exc}",
+                file=sys.stderr,
+            )
+
 # --------------------------------------------------------------------------
 # Автозагрузка geckodriver (чтобы не нужно было скачивать вручную)
 # --------------------------------------------------------------------------
@@ -1490,9 +1598,15 @@ def make_profile_copy(source_profile: str) -> str:
     что именно копируется.
     """
     tmp_dir = Path(tempfile.mkdtemp(prefix="auto_record_suno_profile_"))
-    dest = tmp_dir / "profile"
-    _copy_firefox_profile_into(source_profile, dest)
-    return str(dest)
+    try:
+        # PID владельца позволяет отличить живой запуск от оставшегося хвоста.
+        (tmp_dir / ".autorecord-owner").write_text(str(os.getpid()), encoding="ascii")
+        dest = tmp_dir / "profile"
+        _copy_firefox_profile_into(source_profile, dest)
+        return str(dest)
+    except BaseException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
 
 
 # --------------------------------------------------------------------------
@@ -1780,6 +1894,7 @@ def _create_isolated_firefox_app_data():
     driver_env["MOZ_APP_DATA"] = str(app_data_dir)
     driver_env["MOZ_LOCAL_APP_DATA"] = str(local_app_data_dir)
     return temp_root, driver_env
+
 
 
 class GeckoSession:
@@ -2602,6 +2717,8 @@ def main() -> int:
         clear_firefox_cache()
         print("Кэш профиля/бинарника Firefox очищен.")
         return 0
+
+    cleanup_autorecord_firefox_profiles()
 
     profile_path, firefox_binary, pending_close_pid, use_profile_copy = resolve_firefox_launch_plan(
         args.profile, args.firefox_binary, wait_timeout=args.firefox_wait_timeout,
