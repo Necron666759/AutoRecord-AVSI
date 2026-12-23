@@ -247,8 +247,8 @@ for (const candidate of [
     const cleaned = cleanTitle(candidate);
     if (!isGenericTitle(cleaned)) { title = cleaned; break; }
 }
-const videoId = details.videoId || playerData.video_id ||
-    new URLSearchParams(window.location.search).get('v') || '';
+const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
+const videoId = urlVideoId || details.videoId || playerData.video_id || '';
 const playerDuration = Number(details.lengthSeconds);
 const duration = Number.isFinite(playerDuration) && playerDuration > 0
     ? playerDuration : (Number.isFinite(el.duration) ? el.duration : -1);
@@ -387,8 +387,8 @@ def wait_for_video_end(
         if (player && player.player_) playerData = player.player_.getVideoData() || {};
     } catch (_) {}
     const details = (window.ytInitialPlayerResponse || {}).videoDetails || {};
-    const videoId = playerData.video_id || details.videoId ||
-        new URLSearchParams(window.location.search).get('v') || '';
+    const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
+    const videoId = urlVideoId || playerData.video_id || details.videoId || '';
     return {
         videoId: videoId,
         src: el.currentSrc || el.src || '',
