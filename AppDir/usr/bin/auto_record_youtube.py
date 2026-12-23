@@ -795,13 +795,6 @@ def record_and_save_video(
     else:
         print("WARNING: не удалось определить длительность видео заранее.", file=sys.stderr)
 
-    if is_video:
-        try_maximize_and_fullscreen(session)
-        geom = get_video_screen_geometry(session)
-        print(f"Область захвата экрана: {geom['capture_width']}x{geom['capture_height']} "
-              f"@ ({geom['capture_x']},{geom['capture_y']})  "
-              f"(нативное разрешение видео: {geom.get('videoWidth')}x{geom.get('videoHeight')})")
-
     raw_wav, final_video_only, _provisional_out = _build_paths(
         dest_dir, provisional_name, is_video, container_id,
     )
@@ -820,6 +813,13 @@ def record_and_save_video(
             f"Аудиозахват запущен через {time.monotonic() - capture_detected_at:.3f}s "
             f"после обнаружения (currentTime={detected_at:.3f}s)."
         )
+        if is_video:
+            try_maximize_and_fullscreen(session)
+            geom = get_video_screen_geometry(session)
+            print(f"Область захвата экрана: {geom['capture_width']}x{geom['capture_height']} "
+                  f"@ ({geom['capture_x']},{geom['capture_y']})  "
+                  f"(нативное разрешение видео: {geom.get('videoWidth')}x{geom.get('videoHeight')})")
+
         title_wait_started = time.monotonic()
         detected_title = _wait_for_video_title(session, info)
         title_wait_elapsed = time.monotonic() - title_wait_started
