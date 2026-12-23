@@ -252,7 +252,7 @@ for (const candidate of [
     const cleaned = cleanTitle(candidate);
     if (!isGenericTitle(cleaned)) { title = cleaned; break; }
 }
-const playerDuration = Number(details.lengthSeconds);
+const playerDuration = details.videoId === videoId ? Number(details.lengthSeconds) : NaN;
 const duration = Number.isFinite(playerDuration) && playerDuration > 0
     ? playerDuration : (Number.isFinite(el.duration) ? el.duration : -1);
 return {
@@ -497,8 +497,6 @@ def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
                 refreshed_time = 0.0
             if expected_src and refreshed_src and refreshed_src != expected_src and refreshed_time <= 5.0:
                 break
-            if (refreshed.get("title") or "").strip():
-                info["title"] = refreshed["title"]
             if refreshed_id and not expected_id:
                 info["videoId"] = refreshed_id
             if (refreshed.get("title") or "").strip():
@@ -603,7 +601,7 @@ def wait_for_video_end(
     playerResponse = playerResponse || window.ytInitialPlayerResponse || null;
     const details = (playerResponse && playerResponse.videoDetails) || {};
     const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
-    const videoId = playerData.video_id || details.videoId || urlVideoId || '';
+    const videoId = urlVideoId || playerData.video_id || details.videoId || '';
     // A capture-specific token prevents an ended event from a previous
     // recording from terminating this one, even when YouTube reuses the
     // same <video> element and temporarily exposes the same videoId.
@@ -629,7 +627,9 @@ def wait_for_video_end(
         src: el.currentSrc || el.src || '',
         ended: !!el.ended,
         currentTime: Number(el.currentTime) || 0,
-        duration: Number.isFinite(el.duration) ? el.duration : Number(details.lengthSeconds),
+        duration: Number.isFinite(el.duration) && el.duration > 0
+            ? el.duration
+            : (details.videoId === videoId ? Number(details.lengthSeconds) : 0),
     };
     """
     state = session.execute_script(script)
