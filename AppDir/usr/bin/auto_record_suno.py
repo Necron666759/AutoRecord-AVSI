@@ -1996,6 +1996,11 @@ class GeckoSession:
                         _terminate_pid_gracefully(leftover_pid, kill_tree=True)
                         print(f"Исходный процесс firefox-bin (pid {leftover_pid}) закрыт.")
     
+        except BaseException:
+            # Не оставляем geckodriver и временные каталоги после ошибки старта.
+            self.quit()
+            raise
+
     def _wait_ready(self, timeout: float = 30.0) -> None:
         """Как launch_firefox в v40.py: ждём порт + отдельно проверяем, что процесс
         не упал раньше времени (например, если geckodriver уже занят другим портом
