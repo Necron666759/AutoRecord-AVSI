@@ -212,8 +212,8 @@ const el = document.querySelector('video');
 if (!el) return null;
 const rect = el.getBoundingClientRect();
 
-// YouTube is a single-page app: document.title can remain just "YouTube"
-// after navigation. Prefer metadata belonging to the active player.
+// YouTube is a single-page app: the page title can remain stale after
+// navigation. Prefer metadata belonging to the active player.
 // Prefer data from the live player instance. ytInitialPlayerResponse can
 // remain stale while YouTube's SPA is switching to the next video.
 let playerResponse = null;
