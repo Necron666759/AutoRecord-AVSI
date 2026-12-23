@@ -50,7 +50,7 @@ class LockCheckTests(unittest.TestCase):
 
     def run_check(self, api, error=0):
         with mock.patch.object(cleanup.ctypes, "WinDLL", return_value=api, create=True), \
-             mock.patch.object(cleanup.ctypes, "get_last_error", return_value=error):
+             mock.patch.object(cleanup.ctypes, "get_last_error", return_value=error, create=True):
             return cleanup._windows_profile_lock_is_held(self.profile)
 
     def test_missing_lock_is_free_without_calling_winapi(self):
