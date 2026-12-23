@@ -26,8 +26,8 @@ class YouTubeMetadataScriptTests(unittest.TestCase):
             with self.subTest(path=path.relative_to(ROOT)):
                 source = path.read_text(encoding="utf-8")
                 self.assertIn("isGenericTitle(cleaned)", source)
-                self.assertIn('detected_title = f"YouTube_{video_id}"', source)
-                self.assertIn('detected_title = "YouTube_video"', source)
+                self.assertIn('f"YouTube_{video_id}"', source)
+                self.assertIn('else "YouTube_video"', source)
 
 
 if __name__ == "__main__":
