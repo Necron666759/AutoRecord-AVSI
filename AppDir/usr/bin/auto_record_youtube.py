@@ -326,7 +326,7 @@ def _parse_pulse_monitor_latency(
                 return index
         return None
 
-    def latency_usec(line, prefix):
+    def latency_usec(line):
         value = line.partition(":")[2].strip().split()
         if len(value) < 2 or not value[1].lower().startswith("usec"):
             return None
@@ -353,9 +353,9 @@ def _parse_pulse_monitor_latency(
                 except ValueError:
                     target_sink = None
             elif stripped.startswith("Buffer Latency:"):
-                buffer_latency = latency_usec(stripped, "Buffer Latency:")
+                buffer_latency = latency_usec(stripped)
             elif stripped.startswith("Sink Latency:"):
-                sink_latency = latency_usec(stripped, "Sink Latency:")
+                sink_latency = latency_usec(stripped)
         if target_sink == sink_index:
             playback_latencies.append((buffer_latency or 0.0) + (sink_latency or 0.0))
 
@@ -374,7 +374,7 @@ def _parse_pulse_monitor_latency(
             elif stripped.startswith("Buffer Latency:"):
                 buffer_latency = latency_usec(stripped, "Buffer Latency:")
             elif stripped.startswith("Source Latency:"):
-                source_latency = latency_usec(stripped, "Source Latency:")
+                source_latency = latency_usec(stripped)
         if target_source == source_index:
             capture_latencies.append((buffer_latency or 0.0) + (source_latency or 0.0))
 
