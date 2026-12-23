@@ -601,8 +601,15 @@ def wait_for_video_end(
         }
         const listener = () => {
             if (window.__autorecordCaptureToken === captureToken) {
+                let endedVideoId = new URLSearchParams(window.location.search).get('v') || '';
+                try {
+                    const currentPlayer = document.querySelector('ytd-player');
+                    const currentData = currentPlayer && currentPlayer.player_
+                        ? (currentPlayer.player_.getVideoData() || {}) : {};
+                    endedVideoId = endedVideoId || currentData.video_id || '';
+                } catch (_) {}
                 window.__autorecordEndedCaptureToken = captureToken;
-                window.__autorecordEndedVideoId = videoId;
+                window.__autorecordEndedVideoId = endedVideoId || videoId;
             }
         };
         el.__autorecordEndedListener = listener;
@@ -642,23 +649,26 @@ def wait_for_video_end(
         ended_capture_token = (state.get("endedCaptureToken") or "").strip()
         # Only an event observed by this recording's listener is authoritative.
         # A stale marker left by a previous capture must never stop this one.
-        if (
-            ended_capture_token == capture_token
-            and (not video_id or not ended_video_id or ended_video_id == video_id)
-        ) or state.get("ended"):
-            return "ended"
-        if video_id and state_id and state_id != video_id:
-            return "video_changed"
         state_src = (state.get("src") or "").strip()
         try:
             state_time = float(state.get("currentTime") or 0.0)
         except (TypeError, ValueError):
             state_time = 0.0
+        if ended_capture_token == capture_token and video_id and ended_video_id == video_id:
+            return "ended"
+        if video_id and state_id and state_id != video_id:
+            return "video_changed"
         if (
             expected_src and state_src and state_src != expected_src
             and state_time <= 5.0
         ):
             return "video_changed"
+        if (
+            state.get("ended")
+            and (not video_id or not state_id or state_id == video_id)
+            and (not expected_src or not state_src or state_src == expected_src)
+        ):
+            return "ended"
         if time.monotonic() >= deadline:
             break
         time.sleep(poll_interval)
