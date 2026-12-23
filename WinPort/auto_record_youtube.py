@@ -64,6 +64,7 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 from pathlib import Path
 
 # --- переиспользуем проверенную логику запуска Firefox/изоляции звука ---
@@ -414,6 +415,18 @@ def wait_for_video_end(
     poll_interval: float = 0.25,
 ) -> str:
     """Останавливает захват на конце исходного ролика или при смене YouTube videoId."""
+    capture_token = f"{time.monotonic():.9f}"
+    session.execute_script("""
+        const el = document.querySelector('video');
+        if (el && el.__autorecordEndedListener) {
+            el.removeEventListener('ended', el.__autorecordEndedListener);
+            el.__autorecordEndedListener = null;
+            el.__autorecordEndedCaptureToken = '';
+        }
+        window.__autorecordCaptureToken = arguments[0];
+        window.__autorecordEndedCaptureToken = '';
+        window.__autorecordEndedVideoId = '';
+    """, [capture_token])
     script = """
     const el = document.querySelector('video');
     if (!el) return null;
@@ -430,16 +443,27 @@ def wait_for_video_end(
     const details = (playerResponse && playerResponse.videoDetails) || {};
     const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
     const videoId = playerData.video_id || details.videoId || urlVideoId || '';
-    // Capture the ended event before YouTube resets/reuses the video element
-    // during an SPA transition to the next item.
-    if (el.__autorecordEndedListenerVideoId !== videoId) {
-        el.__autorecordEndedListenerVideoId = videoId;
-        el.addEventListener('ended', () => {
-            window.__autorecordEndedVideoId = videoId;
-        }, { once: true });
+    // A capture-specific token prevents an ended event from a previous
+    // recording from terminating this one, even when YouTube reuses the
+    // same <video> element and temporarily exposes the same videoId.
+    const captureToken = window.__autorecordCaptureToken || '';
+    if (el.__autorecordEndedCaptureToken !== captureToken) {
+        if (el.__autorecordEndedListener) {
+            el.removeEventListener('ended', el.__autorecordEndedListener);
+        }
+        const listener = () => {
+            if (window.__autorecordCaptureToken === captureToken) {
+                window.__autorecordEndedCaptureToken = captureToken;
+                window.__autorecordEndedVideoId = videoId;
+            }
+        };
+        el.__autorecordEndedListener = listener;
+        el.__autorecordEndedCaptureToken = captureToken;
+        el.addEventListener('ended', listener, { once: true });
     }
     return {
         videoId: videoId,
+        endedCaptureToken: window.__autorecordEndedCaptureToken || '',
         endedVideoId: window.__autorecordEndedVideoId || '',
         src: el.currentSrc || el.src || '',
         ended: !!el.ended,
@@ -465,9 +489,13 @@ def wait_for_video_end(
     while True:
         state_id = (state.get("videoId") or "").strip()
         ended_video_id = (state.get("endedVideoId") or "").strip()
-        # The ended event can fire immediately before YouTube changes the
-        # active player ID; honor that event even if the SPA has already moved on.
-        if (video_id and ended_video_id == video_id) or state.get("ended"):
+        ended_capture_token = (state.get("endedCaptureToken") or "").strip()
+        # Only an event observed by this recording's listener is authoritative.
+        # A stale marker left by a previous capture must never stop this one.
+        if (
+            ended_capture_token == capture_token
+            and (not video_id or not ended_video_id or ended_video_id == video_id)
+        ) or state.get("ended"):
             return "ended"
         if video_id and state_id and state_id != video_id:
             return "video_changed"
@@ -498,6 +526,15 @@ def wait_for_video_end(
 # --------------------------------------------------------------------------
 # Запись одного ролика
 # --------------------------------------------------------------------------
+
+def _wav_audio_frame_count(path):
+    """Return decoded PCM frame count; a WAV header alone is not audio."""
+    try:
+        with wave.open(str(path), "rb") as wav_file:
+            return wav_file.getnframes()
+    except (OSError, EOFError, wave.Error):
+        return 0
+
 
 def record_and_save_video(
     session: GeckoSession,
@@ -668,6 +705,19 @@ def record_and_save_video(
 
     if not raw_wav.exists() or raw_wav.stat().st_size == 0:
         raise RuntimeError("Аудиофайл записи пуст или не создан.")
+
+    audio_frames = _wav_audio_frame_count(raw_wav)
+    if audio_frames <= 0:
+        raw_wav.unlink(missing_ok=True)
+        raise RuntimeError(
+            "Захват звука не содержит ни одного PCM-кадра; пустой MP3/видеофайл "
+            "не будет создан и не будет засчитан как сохранённая запись."
+        )
+    audio_duration = audio_frames / RAW_CAPTURE_RATE
+    print(
+        f"Получено аудио: {audio_frames} PCM-кадров, "
+        f"{audio_duration:.3f}s (WAV до кодирования)."
+    )
 
     if capture is not None and getattr(capture, "total_frames", 0) > 0 and getattr(capture, "audible_frames", 1) == 0:
         print(
