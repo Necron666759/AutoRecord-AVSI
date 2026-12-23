@@ -788,6 +788,7 @@ def record_and_save_video(
         time.sleep(0.3)
     if info is None:
         raise TimeoutError("Не дождался начала нового видео.")
+    capture_detected_at = time.monotonic()
 
     container_id = args.container
     container = get_container(container_id)
@@ -813,7 +814,6 @@ def record_and_save_video(
     raw_wav, final_video_only, _provisional_out = _build_paths(
         dest_dir, provisional_name, is_video, container_id,
     )
-    capture_started_at = time.monotonic()
     capture_error = None
 
     parec_proc = ffmpeg_audio_proc = ffmpeg_video_proc = None
@@ -826,7 +826,7 @@ def record_and_save_video(
         detected_at = float(info.get("currentTime") or 0.0)
         print(f"YouTube currentTime при обнаружении: {detected_at:.3f}s")
         print(
-            f"Аудиозахват запущен через {time.monotonic() - capture_started_at:.3f}s "
+            f"Аудиозахват запущен через {time.monotonic() - capture_detected_at:.3f}s "
             f"после обнаружения (currentTime={detected_at:.3f}s)."
         )
         title_wait_started = time.monotonic()
