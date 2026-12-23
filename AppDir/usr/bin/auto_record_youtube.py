@@ -299,14 +299,14 @@ def _is_new_video(info, previous_identity):
 
 
 def _pulse_sink_latency_seconds(monitor_source):
-    """Return the live PulseAudio sink latency for the captured monitor, if available."""
+    """Return the live PulseAudio monitor-source latency, if available."""
     suffix = ".monitor"
     if not monitor_source or not monitor_source.endswith(suffix):
         return None
     sink_name = monitor_source[:-len(suffix)]
     try:
         result = subprocess.run(
-            ["pactl", "list", "sinks"],
+            ["pactl", "list", "sources"],
             capture_output=True,
             text=True,
             check=True,
@@ -315,7 +315,7 @@ def _pulse_sink_latency_seconds(monitor_source):
     except (OSError, subprocess.SubprocessError):
         return None
 
-    for block in result.stdout.split("\nSink #"):
+    for block in result.stdout.split("\nSource #"):
         name = None
         latency = None
         for line in block.splitlines():
@@ -330,13 +330,13 @@ def _pulse_sink_latency_seconds(monitor_source):
                         latency = max(0.0, float(value[0]) / 1_000_000.0)
                     except ValueError:
                         latency = None
-        if name == sink_name:
+        if name == monitor_source:
             return latency
     return None
 
 
 def _drain_audio_output_after_end(session, monitor_source):
-    """Pause the ended player and wait for the sink's measured queued-audio latency."""
+    """Pause the ended player and wait for the monitor source's measured queued-audio latency."""
     try:
         session.execute_script("""
             const el = document.querySelector('video');
