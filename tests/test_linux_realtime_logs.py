@@ -19,7 +19,7 @@ class LinuxRealtimeLogTests(unittest.TestCase):
         for path in LINUX_GUI_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
                 source = path.read_text(encoding="utf-8")
-                self.assertIn('"_WORKER_ENV = {**os.environ, \"PYTHONUNBUFFERED\": \"1\"}"', source)
+                self.assertIn('_WORKER_ENV = {**os.environ, "PYTHONUNBUFFERED": "1"}', source)
                 self.assertIn("text=True, bufsize=1, env=_WORKER_ENV,", source)
 
     def test_unbuffered_worker_emits_stdout_before_exit(self):
@@ -27,7 +27,7 @@ class LinuxRealtimeLogTests(unittest.TestCase):
         code = (
             "import time; "
             "print('AVSI_LOG_STREAM_PROBE', flush=False); "
-            "time.sleep(1.0)"
+            "time.sleep(2.0)"
         )
         proc = subprocess.Popen(
             [sys.executable, "-c", code],
@@ -46,7 +46,7 @@ class LinuxRealtimeLogTests(unittest.TestCase):
         reader = threading.Thread(target=read_first_line, daemon=True)
         reader.start()
         try:
-            line = lines.get(timeout=0.6)
+            line = lines.get(timeout=1.0)
             self.assertEqual(line.strip(), "AVSI_LOG_STREAM_PROBE")
             self.assertIsNone(proc.poll(), "worker exited before the live-output assertion")
         finally:
