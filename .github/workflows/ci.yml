@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-syntax:
+    name: Python syntax (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Compile all Python files
+        run: python -m compileall -q .
+
+      - name: Verify platform entry points exist
+        run: python -c "from pathlib import Path; required = ['auto_record_suno.py', 'auto_record_youtube.py', 'WinPort/auto_record_suno.py', 'WinPort/auto_record_youtube.py']; missing = [p for p in required if not Path(p).is_file()]; print('Missing files:', missing) if missing else print('All entry points found'); raise SystemExit(bool(missing))"
