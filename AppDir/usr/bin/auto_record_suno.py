@@ -1872,6 +1872,31 @@ def navigate_with_retry(session: "GeckoSession", url: str) -> None:
             raise
 
 
+def _create_isolated_firefox_app_data():
+    """Создаёт отдельные каталоги Firefox application data для WebDriver-сессии.
+
+    Firefox может обновлять profiles.ini/installs.ini и базу Profile Groups
+    даже при запуске с явно указанным -profile. Переменные MOZ_APP_DATA и
+    MOZ_LOCAL_APP_DATA перенаправляют эти служебные данные в одноразовый
+    каталог AutoRecord, не затрагивая пользовательский ~/.mozilla/firefox
+    (или системный аналог на Windows).
+    """
+    temp_root = tempfile.TemporaryDirectory(prefix="auto_record_suno_firefox_data_")
+    root = Path(temp_root.name)
+    app_data_dir = root / "AppData"
+    local_app_data_dir = root / "LocalAppData"
+    app_data_dir.mkdir()
+    local_app_data_dir.mkdir()
+
+    driver_env = os.environ.copy()
+    # Переопределение действует только для geckodriver и запущенного им
+    # Firefox; окружение основного процесса AutoRecord не меняется.
+    driver_env["MOZ_APP_DATA"] = str(app_data_dir)
+    driver_env["MOZ_LOCAL_APP_DATA"] = str(local_app_data_dir)
+    return temp_root, driver_env
+
+
+
 class GeckoSession:
     """Тонкая обёртка над geckodriver HTTP API — то, что делает selenium, но напрямую."""
 
@@ -1882,88 +1907,99 @@ class GeckoSession:
         print(f"Использую бинарник Firefox: {firefox_binary}")
 
         self._profile_copy_dir: Path | None = None
-        run_profile = profile_path
-        if use_profile_copy:
-            print("Копирую профиль во временную папку (чтобы не закрывать основной Firefox)...")
-            run_profile = make_profile_copy(profile_path)
-            self._profile_copy_dir = Path(run_profile).parent
-        self.run_profile = run_profile
-
-        # Найденный (см. resolve_firefox_binary_and_profile) уже запущенный
-        # firefox-bin закрываем ТОЛЬКО СЕЙЧАС — уже ПОСЛЕ того, как профиль
-        # скопирован (если use_profile_copy=True) или уже не нужен исходным
-        # (если используется профиль напрямую) — чтобы не потерять исходную
-        # папку профиля до копирования на нестандартных/портативных сборках
-        # Firefox, которые подчищают её при закрытии.
-        if pending_close_pid is not None:
-            print(
-                "Аккуратно завершаю найденный процесс firefox-bin — дальше "
-                "будет запущен собственный экземпляр Firefox с временным "
-                "профилем, основной профиль пользователя при этом не "
-                "затрагивается."
+        self._firefox_app_data_tmp = None
+        self.proc = None
+        self.session_id = None
+        try:
+            run_profile = profile_path
+            if use_profile_copy:
+                print("Копирую профиль во временную папку (чтобы не закрывать основной Firefox)...")
+                run_profile = make_profile_copy(profile_path)
+                self._profile_copy_dir = Path(run_profile).parent
+            self.run_profile = run_profile
+    
+            # Найденный (см. resolve_firefox_binary_and_profile) уже запущенный
+            # firefox-bin закрываем ТОЛЬКО СЕЙЧАС — уже ПОСЛЕ того, как профиль
+            # скопирован (если use_profile_copy=True) или уже не нужен исходным
+            # (если используется профиль напрямую) — чтобы не потерять исходную
+            # папку профиля до копирования на нестандартных/портативных сборках
+            # Firefox, которые подчищают её при закрытии.
+            if pending_close_pid is not None:
+                print(
+                    "Аккуратно завершаю найденный процесс firefox-bin — дальше "
+                    "будет запущен собственный экземпляр Firefox с временным "
+                    "профилем, основной профиль пользователя при этом не "
+                    "затрагивается."
+                )
+                _terminate_pid_gracefully(pending_close_pid, kill_tree=True)
+                print("Процесс firefox-bin закрыт.")
+                _debug_dump_firefox_bin_processes("сразу после попытки закрытия исходного процесса, до старта новой копии")
+    
+            self._firefox_app_data_tmp, driver_env = _create_isolated_firefox_app_data()
+            self.port = find_free_port()
+            self.base_url = f"http://127.0.0.1:{self.port}"
+            self.proc = subprocess.Popen(
+                [geckodriver_path, "--port", str(self.port)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                env=driver_env,
             )
-            _terminate_pid_gracefully(pending_close_pid, kill_tree=True)
-            print("Процесс firefox-bin закрыт.")
-            _debug_dump_firefox_bin_processes("сразу после попытки закрытия исходного процесса, до старта новой копии")
-
-        self.port = find_free_port()
-        self.base_url = f"http://127.0.0.1:{self.port}"
-        self.proc = subprocess.Popen(
-            [geckodriver_path, "--port", str(self.port)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-        )
-        self._wait_ready()
-
-        firefox_args = ["-profile", run_profile]
-        if headless:
-            firefox_args.append("--headless")
-
-        payload = {
-            "capabilities": {
-                "alwaysMatch": {
-                    "browserName": "firefox",
-                    "moz:firefoxOptions": {"args": firefox_args, "binary": firefox_binary},
+            self._wait_ready()
+    
+            firefox_args = ["-profile", run_profile]
+            if headless:
+                firefox_args.append("--headless")
+    
+            payload = {
+                "capabilities": {
+                    "alwaysMatch": {
+                        "browserName": "firefox",
+                        "moz:firefoxOptions": {"args": firefox_args, "binary": firefox_binary},
+                    }
                 }
             }
-        }
-        resp = http_post(f"{self.base_url}/session", payload, timeout=60.0)
-        self.session_id = resp["value"]["sessionId"]
-
-        print("Жду, пока реально поднимется процесс firefox-bin...")
-        pid = wait_for_firefox_bin(run_profile, timeout=startup_timeout)
-        print(f"firefox-bin запущен (pid {pid}).")
-        _debug_dump_firefox_bin_processes("сразу после подтверждённого старта новой копии")
-        # Понадобится для изоляции звука: захват должен видеть ТОЛЬКО этот
-        # процесс и его потомков (вкладки/контент-процессы/аудио-декодер),
-        # и никакие другие браузеры/приложения в системе.
-        self.firefox_pid = pid
-
-        # Подстраховка: основной изначальный (родительский) процесс
-        # firefox-bin с основным профилем пользователя к этому моменту уже
-        # должен быть закрыт (см. pending_close_pid выше). Но если по каким-то
-        # причинам (гонка, найденный ранее pid оказался дочерним
-        # content-процессом и т.п.) он всё ещё жив ПОСЛЕ того, как поднялся
-        # наш новый firefox-bin с временным профилем — это ненормально и его
-        # нужно аккуратно закрыть. Даём 10 секунд (вдруг он и сам вот-вот
-        # закроется) и только потом завершаем именно его — по факту
-        # удержания лока основного профиля, чтобы точно не задеть наш новый
-        # процесс (self.firefox_pid) или чужие content-процессы.
-        if profile_path != run_profile:
-            leftover_pid = _find_locked_profile_pid(profile_path, exclude_pid=self.firefox_pid)
-            if leftover_pid is not None:
-                print(
-                    f"Обнаружен всё ещё работающий исходный процесс firefox-bin "
-                    f"(pid {leftover_pid}) с основным профилем пользователя — "
-                    f"этого быть не должно. Жду 10с и аккуратно завершаю его..."
-                )
-                time.sleep(10.0)
-                # Перепроверяем на случай, если он успел закрыться сам за
-                # эти 10с, или лок основного профиля уже перехватил другой
-                # процесс (например, если пользователь сам открыл Firefox
-                # заново) — тогда трогать его не нужно.
-                if _find_locked_profile_pid(profile_path, exclude_pid=self.firefox_pid) == leftover_pid:
-                    _terminate_pid_gracefully(leftover_pid, kill_tree=True)
-                    print(f"Исходный процесс firefox-bin (pid {leftover_pid}) закрыт.")
+            resp = http_post(f"{self.base_url}/session", payload, timeout=60.0)
+            self.session_id = resp["value"]["sessionId"]
+    
+            print("Жду, пока реально поднимется процесс firefox-bin...")
+            pid = wait_for_firefox_bin(run_profile, timeout=startup_timeout)
+            print(f"firefox-bin запущен (pid {pid}).")
+            _debug_dump_firefox_bin_processes("сразу после подтверждённого старта новой копии")
+            # Понадобится для изоляции звука: захват должен видеть ТОЛЬКО этот
+            # процесс и его потомков (вкладки/контент-процессы/аудио-декодер),
+            # и никакие другие браузеры/приложения в системе.
+            self.firefox_pid = pid
+    
+            # Подстраховка: основной изначальный (родительский) процесс
+            # firefox-bin с основным профилем пользователя к этому моменту уже
+            # должен быть закрыт (см. pending_close_pid выше). Но если по каким-то
+            # причинам (гонка, найденный ранее pid оказался дочерним
+            # content-процессом и т.п.) он всё ещё жив ПОСЛЕ того, как поднялся
+            # наш новый firefox-bin с временным профилем — это ненормально и его
+            # нужно аккуратно закрыть. Даём 10 секунд (вдруг он и сам вот-вот
+            # закроется) и только потом завершаем именно его — по факту
+            # удержания лока основного профиля, чтобы точно не задеть наш новый
+            # процесс (self.firefox_pid) или чужие content-процессы.
+            if profile_path != run_profile:
+                leftover_pid = _find_locked_profile_pid(profile_path, exclude_pid=self.firefox_pid)
+                if leftover_pid is not None:
+                    print(
+                        f"Обнаружен всё ещё работающий исходный процесс firefox-bin "
+                        f"(pid {leftover_pid}) с основным профилем пользователя — "
+                        f"этого быть не должно. Жду 10с и аккуратно завершаю его..."
+                    )
+                    time.sleep(10.0)
+                    # Перепроверяем на случай, если он успел закрыться сам за
+                    # эти 10с, или лок основного профиля уже перехватил другой
+                    # процесс (например, если пользователь сам открыл Firefox
+                    # заново) — тогда трогать его не нужно.
+                    if _find_locked_profile_pid(profile_path, exclude_pid=self.firefox_pid) == leftover_pid:
+                        _terminate_pid_gracefully(leftover_pid, kill_tree=True)
+                        print(f"Исходный процесс firefox-bin (pid {leftover_pid}) закрыт.")
+    
+        except BaseException:
+            # Не оставляем geckodriver и временные каталоги после ошибки старта.
+            self.quit()
+            raise
 
     def _wait_ready(self, timeout: float = 30.0) -> None:
         """Как launch_firefox в v40.py: ждём порт + отдельно проверяем, что процесс
@@ -2004,7 +2040,7 @@ class GeckoSession:
         return resp.get("value")
 
     def quit(self) -> None:
-        # Ошибка DELETE не должна мешать остановке geckodriver и очистке.
+        """Останавливает WebDriver и всегда освобождает временные каталоги."""
         try:
             session_id = getattr(self, "session_id", None)
             if session_id:
@@ -2019,19 +2055,28 @@ class GeckoSession:
                     proc.terminate()
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
                     try:
+                        proc.kill()
                         proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
+                    except (OSError, subprocess.TimeoutExpired):
                         pass
                 except OSError as exc:
                     print(f"WARNING: не удалось остановить geckodriver: {exc}", file=sys.stderr)
 
-            if self._profile_copy_dir is not None:
-                profile_dir = self._profile_copy_dir / "profile"
-                # Не удаляем каталог, если Firefox ещё использует его.
+            profile_copy_dir = getattr(self, "_profile_copy_dir", None)
+            if profile_copy_dir is not None:
+                profile_dir = profile_copy_dir / "profile"
                 if _autorecord_profile_is_running(profile_dir) is False:
-                    shutil.rmtree(self._profile_copy_dir, ignore_errors=True)
+                    shutil.rmtree(profile_copy_dir, ignore_errors=True)
+
+            app_data_tmp = getattr(self, "_firefox_app_data_tmp", None)
+            if app_data_tmp is not None:
+                try:
+                    app_data_tmp.cleanup()
+                except OSError as exc:
+                    print(f"WARNING: не удалось удалить временные данные Firefox: {exc}", file=sys.stderr)
+                finally:
+                    self._firefox_app_data_tmp = None
 
 
 # --------------------------------------------------------------------------
