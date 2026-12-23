@@ -330,6 +330,9 @@ def _pulse_monitor_latency_seconds(monitor_source):
     for block in sinks_result.stdout.split("\nSink #"):
         name = None
         index_text = block.splitlines()[0].strip() if block.splitlines() else ""
+        if index_text.startswith("Sink #"):
+            index_text = index_text.partition("#")[2].strip()
+        index_text = index_text.split()[0] if index_text else ""
         if index_text.isdigit():
             candidate_index = int(index_text)
         else:
