@@ -48,7 +48,7 @@ def load_helpers(path):
         "wait_for_video_end",
         "_drain_audio_output_after_end",
     }
-    optional = {"_pulse_monitor_latency_seconds", "_stop_parec_capture"}
+    optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture"}
     functions = [
         node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in required | optional
@@ -223,44 +223,31 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
 
     def test_linux_drain_uses_measured_firefox_sink_input_latency(self):
         path = ROOT / "auto_record_youtube.py"
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(path))
-        nodes = [
-            node for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "_pulse_monitor_latency_seconds"
-        ]
-        namespace = {"subprocess": __import__("subprocess")}
-        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), namespace)
-        subprocess_module = namespace["subprocess"]
-        original_run = subprocess_module.run
-
-        class Result:
-            def __init__(self, stdout):
-                self.stdout = stdout
-
-        def fake_run(args, **kwargs):
-            if args[-1] == "sinks":
-                return Result("Sink #7\n    Name: auto_record_suno_capture_123\n")
-            return Result(
-                "Sink Input #42\n    Sink: 7\n"
-                "    Latency: 125000 usec, configured 200000 usec\n"
-                "Sink Input #43\n    Sink: 2\n"
-                "    Latency: 900000 usec, configured 900000 usec\n"
+        _, helpers, _ = load_helpers(path)
+        sinks = "Sink #7\\n    Name: auto_record_suno_capture_123\\n"
+        sink_inputs = (
+            "Sink Input #42\\n    Sink: 7\\n"
+            "    Latency: 125000 usec, configured 200000 usec\\n"
+            "Sink Input #43\\n    Sink: 2\\n"
+            "    Latency: 900000 usec, configured 900000 usec\\n"
+        )
+        self.assertAlmostEqual(
+            helpers["_parse_pulse_monitor_latency"](
+                "auto_record_suno_capture_123.monitor", sinks, sink_inputs
+            ),
+            0.125,
+        )
+        self.assertIsNone(
+            helpers["_parse_pulse_monitor_latency"](
+                "missing.monitor", sinks, sink_inputs
             )
-
-        try:
-            subprocess_module.run = fake_run
-            self.assertAlmostEqual(
-                namespace["_pulse_monitor_latency_seconds"](
-                    "auto_record_suno_capture_123.monitor"
-                ),
-                0.125,
-            )
-            self.assertIsNone(
-                namespace["_pulse_monitor_latency_seconds"]("missing.monitor")
-            )
-        finally:
-            subprocess_module.run = original_run
+        )
+        self.assertEqual(
+            helpers["_parse_pulse_monitor_latency"](
+                "auto_record_suno_capture_123.monitor", sinks, ""
+            ),
+            0.0,
+        )
 
     def test_linux_parec_shutdown_requests_sigint_before_waiting(self):
         path = ROOT / "auto_record_youtube.py"
