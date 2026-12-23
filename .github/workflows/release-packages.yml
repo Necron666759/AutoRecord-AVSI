@@ -1,0 +1,103 @@
+name: Release packages
+
+on:
+  push:
+    tags:
+      - "v1.1.0"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to build (branch, tag, or commit)"
+        required: true
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    name: Linux x86_64 AppImage
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+
+      - name: Install AppImage build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2 squashfs-tools file
+
+      - name: Build AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          chmod +x build-appimage.sh AppDir/AppRun
+          ./build-appimage.sh --skip-deps
+          mkdir -p release-dist
+          cp Recorder-x86_64.AppImage release-dist/AVSI-x86_64-1.1.0.AppImage
+
+      - name: Verify and checksum package
+        working-directory: release-dist
+        run: |
+          test -s AVSI-x86_64-1.1.0.AppImage
+          file AVSI-x86_64-1.1.0.AppImage
+          sha256sum AVSI-x86_64-1.1.0.AppImage > SHA256SUMS-linux.txt
+
+      - name: Upload Linux package
+        uses: actions/upload-artifact@v6
+        with:
+          name: AVSI-1.1.0-linux-x86_64
+          path: |
+            release-dist/AVSI-x86_64-1.1.0.AppImage
+            release-dist/SHA256SUMS-linux.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  windows:
+    name: Windows x86_64 packages
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+
+      - name: Install Wine and installer tools
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y wine wine64 wine32:i386 winbind nsis
+
+      - name: Build Windows packages
+        env:
+          RELEASE_VERSION: "1.1.0"
+          WINEDEBUG: "-all"
+          WINEDLLOVERRIDES: "mscoree,mshtml="
+        run: |
+          chmod +x WinPort/build-windows.sh
+          WinPort/build-windows.sh --skip-deps --no-msi
+          mkdir -p release-dist
+          cp WinPort/dist-windows/AutoRecord-portable.exe release-dist/AVSI-x86_64-Portable-1.1.0.exe
+          cp WinPort/dist-windows/AutoRecord-Setup.exe release-dist/AVSI-x86_64-Setup-1.1.0.exe
+
+      - name: Verify and checksum packages
+        working-directory: release-dist
+        run: |
+          test -s AVSI-x86_64-Portable-1.1.0.exe
+          test -s AVSI-x86_64-Setup-1.1.0.exe
+          file AVSI-x86_64-Portable-1.1.0.exe AVSI-x86_64-Setup-1.1.0.exe
+          sha256sum AVSI-x86_64-Portable-1.1.0.exe AVSI-x86_64-Setup-1.1.0.exe > SHA256SUMS-windows.txt
+
+      - name: Upload Windows packages
+        uses: actions/upload-artifact@v6
+        with:
+          name: AVSI-1.1.0-windows-x86_64
+          path: |
+            release-dist/AVSI-x86_64-Portable-1.1.0.exe
+            release-dist/AVSI-x86_64-Setup-1.1.0.exe
+            release-dist/SHA256SUMS-windows.txt
+          if-no-files-found: error
+          retention-days: 30

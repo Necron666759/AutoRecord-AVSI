@@ -336,15 +336,24 @@ fi
 # хранится в CACHE_DIR (переживает между запусками скрипта), оборачивается
 # по модулю 65536 — Windows Installer учитывает в ProductVersion только 3
 # поля (major.minor.build), где build ограничен диапазоном 0-65535.
-BUILD_NUMBER_FILE="$CACHE_DIR/.installer_build_number"
-BUILD_NUMBER=0
-if [ -f "$BUILD_NUMBER_FILE" ]; then
-    BUILD_NUMBER="$(cat "$BUILD_NUMBER_FILE" 2>/dev/null || echo 0)"
+if [ -n "${RELEASE_VERSION:-}" ]; then
+    # Для релизной сборки версия задаётся тегом (например, 1.1.0)
+    # и должна совпадать с версией Linux/релиза GitHub.
+    APP_VERSION="$RELEASE_VERSION"
+    echo "Версия релизной сборки: ${APP_VERSION}"
+else
+    # Для локальных повторных сборок сохраняем автоинкремент, чтобы MSI
+    # мог обновляться поверх предыдущей сборки с тем же базовым номером.
+    BUILD_NUMBER_FILE="$CACHE_DIR/.installer_build_number"
+    BUILD_NUMBER=0
+    if [ -f "$BUILD_NUMBER_FILE" ]; then
+        BUILD_NUMBER="$(cat "$BUILD_NUMBER_FILE" 2>/dev/null || echo 0)"
+    fi
+    BUILD_NUMBER=$(( (BUILD_NUMBER + 1) % 65536 ))
+    echo "$BUILD_NUMBER" > "$BUILD_NUMBER_FILE"
+    APP_VERSION="${APP_VERSION_BASE}.${BUILD_NUMBER}"
+    echo "Версия инсталляторов: ${APP_VERSION} (автоинкремент номера сборки)"
 fi
-BUILD_NUMBER=$(( (BUILD_NUMBER + 1) % 65536 ))
-echo "$BUILD_NUMBER" > "$BUILD_NUMBER_FILE"
-APP_VERSION="${APP_VERSION_BASE}.${BUILD_NUMBER}"
-echo "Версия инсталляторов: ${APP_VERSION} (автоинкремент номера сборки — см. комментарий у APP_VERSION_BASE)"
 
 # ============================================================================
 # Часть 5. Сборка .msi через wixl (msitools)
