@@ -247,8 +247,8 @@ for (const candidate of [
     const cleaned = cleanTitle(candidate);
     if (!isGenericTitle(cleaned)) { title = cleaned; break; }
 }
-const videoId = details.videoId || playerData.video_id ||
-    new URLSearchParams(window.location.search).get('v') || '';
+const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
+const videoId = urlVideoId || details.videoId || playerData.video_id || '';
 const playerDuration = Number(details.lengthSeconds);
 const duration = Number.isFinite(playerDuration) && playerDuration > 0
     ? playerDuration : (Number.isFinite(el.duration) ? el.duration : -1);
@@ -273,18 +273,39 @@ return {
 """
 
 
+def _video_identity(info):
+    """Stable identity for the currently playing YouTube item."""
+    if not info:
+        return ""
+    return (info.get("videoId") or info.get("src") or "").strip()
+
+
+def _is_new_video(info, previous_identity):
+    identity = _video_identity(info)
+    return bool(identity) and identity != previous_identity
+
+
 def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
-    """Повторно запрашивает метаданные активного ролика, пока YouTube их не заполнит."""
+    """Ждёт название именно того ролика, который был обнаружен первым."""
     deadline = time.monotonic() + timeout
+    expected_id = (info.get("videoId") or "").strip()
+    expected_src = (info.get("src") or "").strip()
     while not (info.get("title") or "").strip() and time.monotonic() < deadline:
         time.sleep(poll_interval)
         try:
             refreshed = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
-            if refreshed is not None:
-                if (refreshed.get("title") or "").strip():
-                    info["title"] = refreshed["title"]
-                if refreshed.get("videoId"):
-                    info["videoId"] = refreshed["videoId"]
+            if refreshed is None:
+                continue
+            refreshed_id = (refreshed.get("videoId") or "").strip()
+            refreshed_src = (refreshed.get("src") or "").strip()
+            if expected_id and refreshed_id and refreshed_id != expected_id:
+                break
+            if not expected_id and expected_src and refreshed_src and refreshed_src != expected_src:
+                break
+            if (refreshed.get("title") or "").strip():
+                info["title"] = refreshed["title"]
+            if refreshed_id and not expected_id:
+                info["videoId"] = refreshed_id
         except Exception:
             # Временная ошибка WebDriver не должна прерывать запись.
             continue
@@ -349,20 +370,68 @@ def get_video_screen_geometry(session: GeckoSession) -> dict:
 # Ожидание конца видео (без гейтинга пауз — см. пояснение в шапке файла)
 # --------------------------------------------------------------------------
 
-def wait_for_video_end(session: GeckoSession, timeout: float, poll_interval: float = 0.5) -> str:
+def wait_for_video_end(
+    session: GeckoSession,
+    timeout: float,
+    video_id: str | None = None,
+    expected_src: str | None = None,
+    poll_interval: float = 0.25,
+) -> str:
+    """Останавливает захват на конце исходного ролика или при смене YouTube videoId."""
     script = """
     const el = document.querySelector('video');
     if (!el) return null;
-    return { ended: !!el.ended, paused: !!el.paused };
+    let playerData = {};
+    try {
+        const player = document.querySelector('ytd-player');
+        if (player && player.player_) playerData = player.player_.getVideoData() || {};
+    } catch (_) {}
+    const details = (window.ytInitialPlayerResponse || {}).videoDetails || {};
+    const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
+    const videoId = urlVideoId || playerData.video_id || details.videoId || '';
+    return {
+        videoId: videoId,
+        src: el.currentSrc || el.src || '',
+        ended: !!el.ended,
+        currentTime: Number(el.currentTime) || 0,
+        duration: Number.isFinite(el.duration) ? el.duration : Number(details.lengthSeconds),
+    };
     """
-    deadline = time.monotonic() + timeout + 10
-    while time.monotonic() < deadline:
-        state = session.execute_script(script)
-        if state is not None and state.get("ended"):
+    state = session.execute_script(script)
+    if state is None:
+        return "player_missing"
+
+    # Таймер рассчитывается по оставшейся части ролика на момент старта
+    # захвата, а не по полной длительности плюс произвольные 10 секунд.
+    current_time = max(0.0, float(state.get("currentTime") or 0.0))
+    duration = state.get("duration")
+    try:
+        duration = float(duration)
+    except (TypeError, ValueError):
+        duration = 0.0
+    remaining = max(0.0, duration - current_time) if duration > 0 else max(0.0, timeout)
+    deadline = time.monotonic() + remaining + 2.0
+
+    while True:
+        state_id = (state.get("videoId") or "").strip()
+        if video_id and state_id and state_id != video_id:
+            return "video_changed"
+        state_src = (state.get("src") or "").strip()
+        if expected_src and state_src and state_src != expected_src and (not video_id or not state_id):
+            return "video_changed"
+        if state.get("ended"):
             return "ended"
+        if time.monotonic() >= deadline:
+            break
         time.sleep(poll_interval)
-    print("WARNING: таймаут ожидания окончания видео — останавливаю запись по расчётному времени.",
-          file=sys.stderr)
+        state = session.execute_script(script)
+        if state is None:
+            return "player_missing"
+
+    print(
+        "WARNING: таймаут ожидания окончания исходного видео — останавливаю запись.",
+        file=sys.stderr,
+    )
     return "timeout"
 
 
@@ -380,15 +449,21 @@ def record_and_save_video(
 ) -> Path:
     print("Автообнаружение видео (ждите начала воспроизведения)...")
     deadline = time.monotonic() + 600
+    previous_identity = getattr(session, "_autorecord_last_video_identity", None)
     info = None
     while time.monotonic() < deadline:
         candidate = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
-        if candidate is not None and candidate.get("readyState", 0) >= 1 and not candidate.get("paused", True):
+        if (
+            candidate is not None
+            and candidate.get("readyState", 0) >= 1
+            and not candidate.get("paused", True)
+            and _is_new_video(candidate, previous_identity)
+        ):
             info = candidate
             break
         time.sleep(0.3)
     if info is None:
-        raise TimeoutError("Не дождался начала воспроизведения видео.")
+        raise TimeoutError("Не дождался начала нового видео.")
 
     container_id = args.container
     container = get_container(container_id)
@@ -405,6 +480,24 @@ def record_and_save_video(
             "попыток; использую идентификатор видео.",
             file=sys.stderr,
         )
+    # Метаданные могли обновиться уже после первоначального обнаружения.
+    # Не запускаем захват, если YouTube успел переключиться на другой ролик.
+    current_info = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
+    if current_info is None:
+        raise RuntimeError("YouTube сменил видео до начала записи; повторно обнаруживаю активный ролик.")
+    original_id = (info.get("videoId") or "").strip()
+    current_id = (current_info.get("videoId") or "").strip()
+    original_src = (info.get("src") or "").strip()
+    current_src = (current_info.get("src") or "").strip()
+    changed_video = (
+        original_id and current_id and original_id != current_id
+    ) or (
+        not (original_id and current_id)
+        and original_src and current_src and original_src != current_src
+    )
+    if changed_video:
+        raise RuntimeError("YouTube сменил видео до начала записи; повторно обнаруживаю активный ролик.")
+    session._autorecord_last_video_identity = _video_identity(info)
     out_name = args.out_name or sanitize_filename(detected_title)
     print(f"Обнаружено видео: \"{detected_title}\"")
 
@@ -453,7 +546,10 @@ def record_and_save_video(
         # полноправным "концом записи", как естественное окончание видео,
         # — код кодирования/сшивания ниже выполняется в точности так же.
         try:
-            reason = wait_for_video_end(session, expected_time)
+            reason = wait_for_video_end(
+                session, expected_time,
+                video_id=info.get("videoId"), expected_src=info.get("src"),
+            )
         except KeyboardInterrupt:
             reason = "interrupted"
             if stop_event is not None:
