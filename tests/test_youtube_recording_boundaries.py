@@ -47,6 +47,7 @@ def load_helpers(path):
         "_video_identity",
         "_is_new_video",
         "_wait_for_video_title",
+        "_video_snapshot_matches",
         "wait_for_video_end",
         "_drain_audio_output_after_end",
         "_wav_audio_frame_count",
@@ -371,7 +372,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
         for path in YOUTUBE_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
                 source, helpers, _ = load_helpers(path)
-                self.assertIn("YouTube сменил видео до начала записи", source)
+                self.assertIn("YouTube сменил видео во время запуска записи", source)
                 session = FakeSession([{
                     "videoId": "next",
                     "src": "new-source",
@@ -388,6 +389,62 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                 self.assertEqual(title, "")
                 self.assertEqual(info["videoId"], "first")
 
+
+    def test_capture_starts_before_title_wait_on_all_platforms(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                source = path.read_text(encoding="utf-8")
+                start = source.index("def record_and_save_video(")
+                end = source.index("\ndef _build_paths(", start)
+                function = source[start:end]
+                title_wait = function.index("_wait_for_video_title(session, info)")
+                if path == ROOT / "WinPort/auto_record_youtube.py":
+                    capture_start = function.index("relay_thread.start()")
+                else:
+                    capture_start = function.index("parec_proc = subprocess.Popen")
+                self.assertLess(capture_start, title_wait)
+                self.assertLess(
+                    title_wait,
+                    function.index("_video_snapshot_matches(session, info)"),
+                )
+                self.assertLess(
+                    function.index("_video_snapshot_matches(session, info)"),
+                    function.index("session._autorecord_last_video_identity ="),
+                )
+                self.assertIn("currentTime при обнаружении", function)
+                self.assertIn("currentTime после ожидания", function)
+
+    def test_video_snapshot_validation_rejects_a_spa_switch(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                session = FakeSession([{
+                    "videoId": "next",
+                    "src": "new-source",
+                    "currentTime": 0.2,
+                }])
+                matches, current = helpers["_video_snapshot_matches"](
+                    session,
+                    {"videoId": "first", "src": "old-source"},
+                )
+                self.assertFalse(matches)
+                self.assertEqual(current["videoId"], "next")
+
+    def test_video_snapshot_validation_accepts_the_same_video(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                session = FakeSession([{
+                    "videoId": "first",
+                    "src": "same-source",
+                    "currentTime": 3.5,
+                }])
+                matches, current = helpers["_video_snapshot_matches"](
+                    session,
+                    {"videoId": "first", "src": "same-source"},
+                )
+                self.assertTrue(matches)
+                self.assertEqual(current["currentTime"], 3.5)
 
 if __name__ == "__main__":
     unittest.main()

@@ -336,6 +336,29 @@ def _drain_audio_output_after_end(session):
     return
 
 
+def _video_snapshot_matches(session, expected_info):
+    """Return whether the active player still matches the video detected for capture."""
+    current = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
+    if current is None:
+        return False, None
+    expected_id = (expected_info.get("videoId") or "").strip()
+    current_id = (current.get("videoId") or "").strip()
+    expected_src = (expected_info.get("src") or "").strip()
+    current_src = (current.get("src") or "").strip()
+    try:
+        current_time = float(current.get("currentTime") or 0.0)
+    except (TypeError, ValueError):
+        current_time = 0.0
+    changed = bool(
+        (expected_id and current_id and expected_id != current_id)
+        or (
+            expected_src and current_src and expected_src != current_src
+            and current_time <= 5.0
+        )
+    )
+    return not changed, current
+
+
 def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
     """Wait for a stable title belonging to the newly detected YouTube item."""
     deadline = time.monotonic() + timeout
@@ -614,44 +637,15 @@ def record_and_save_video(
         time.sleep(0.3)
     if info is None:
         raise TimeoutError("Не дождался начала нового видео.")
+    capture_detected_at = time.monotonic()
 
     container_id = args.container
     container = get_container(container_id)
     is_video = container is not None and container.kind == "video"
 
-    out_suffix = output_suffix_for_container(container_id) if not is_video else container.extension
-    # YouTube may populate title metadata only after playback begins.
-    detected_title = _wait_for_video_title(session, info)
-    if not detected_title:
-        video_id = (info.get("videoId") or "").strip()
-        detected_title = f"YouTube_{video_id}" if video_id else "YouTube_video"
-        print("WARNING: название ролика не найдено в метаданных; использую идентификатор видео.", file=sys.stderr)
-    # Метаданные могли обновиться уже после первоначального обнаружения.
-    # Не запускаем захват, если YouTube успел переключиться на другой ролик.
-    current_info = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
-    if current_info is None:
-        raise RuntimeError("YouTube сменил видео до начала записи; повторно обнаруживаю активный ролик.")
-    original_id = (info.get("videoId") or "").strip()
-    current_id = (current_info.get("videoId") or "").strip()
-    original_src = (info.get("src") or "").strip()
-    current_src = (current_info.get("src") or "").strip()
-    try:
-        current_time = float(current_info.get("currentTime") or 0.0)
-    except (TypeError, ValueError):
-        current_time = 0.0
-    changed_video = bool(
-        (original_id and current_id and original_id != current_id)
-        or (
-            original_src and current_src and original_src != current_src
-            and current_time <= 5.0
-        )
-    )
-    if changed_video:
-        raise RuntimeError("YouTube сменил видео до начала записи; повторно обнаруживаю активный ролик.")
-    session._autorecord_last_video_identity = _video_identity(info)
-    out_name = args.out_name or sanitize_filename(detected_title)
-    print(f"Обнаружено видео: \"{detected_title}\"")
-
+    # Capture to a temporary video-ID-based name until the title is stable.
+    provisional_id = (info.get("videoId") or "").strip()
+    provisional_name = f"YouTube_{provisional_id}" if provisional_id else "YouTube_video"
     duration = info.get("duration", -1)
     expected_time = duration if duration and duration > 0 else 3600
     if duration and duration > 0:
@@ -659,14 +653,10 @@ def record_and_save_video(
     else:
         print("WARNING: не удалось определить длительность видео заранее.", file=sys.stderr)
 
-    if is_video:
-        try_maximize_and_fullscreen(session)
-        geom = get_video_screen_geometry(session)
-        print(f"Область захвата экрана: {geom['capture_width']}x{geom['capture_height']} "
-              f"@ ({geom['capture_x']},{geom['capture_y']})  "
-              f"(нативное разрешение видео: {geom.get('videoWidth')}x{geom.get('videoHeight')})")
-
-    raw_wav, final_video_only, final_out = _build_paths(dest_dir, out_name, is_video, container_id)
+    raw_wav, final_video_only, _provisional_out = _build_paths(
+        dest_dir, provisional_name, is_video, container_id,
+    )
+    capture_error = None
 
     capture = ffmpeg_audio_proc = ffmpeg_video_proc = relay_thread = None
     relay_stop_event = threading.Event()
@@ -690,6 +680,39 @@ def record_and_save_video(
             daemon=True,
         )
         relay_thread.start()
+
+        detected_at = float(info.get("currentTime") or 0.0)
+        print(f"YouTube currentTime при обнаружении: {detected_at:.3f}s")
+        print(
+            f"Аудиозахват запущен через {time.monotonic() - capture_detected_at:.3f}s "
+            f"после обнаружения (currentTime={detected_at:.3f}s)."
+        )
+        if is_video:
+            try_maximize_and_fullscreen(session)
+            geom = get_video_screen_geometry(session)
+            print(f"Область захвата экрана: {geom['capture_width']}x{geom['capture_height']} "
+                  f"@ ({geom['capture_x']},{geom['capture_y']})  "
+                  f"(нативное разрешение видео: {geom.get('videoWidth')}x{geom.get('videoHeight')})")
+
+        title_wait_started = time.monotonic()
+        detected_title = _wait_for_video_title(session, info)
+        title_wait_elapsed = time.monotonic() - title_wait_started
+        matches, current_info = _video_snapshot_matches(session, info)
+        current_time_after_title = float((current_info or {}).get("currentTime") or 0.0)
+        print(
+            f"Ожидание названия заняло {title_wait_elapsed:.3f}s; "
+            f"currentTime после ожидания: {current_time_after_title:.3f}s."
+        )
+        if not matches:
+            raise RuntimeError(
+                "YouTube сменил видео во время запуска записи; фрагмент отброшен."
+            )
+        if not detected_title:
+            detected_title = f"YouTube_{provisional_id}" if provisional_id else "YouTube_video"
+            print("WARNING: название ролика не найдено в метаданных; использую идентификатор видео.", file=sys.stderr)
+        out_name = args.out_name or sanitize_filename(detected_title)
+        print(f"Обнаружено видео: \"{detected_title}\"")
+        session._autorecord_last_video_identity = _video_identity(info)
 
         # --- видео: захват экрана прямо в целевой видеокодек (если выбран
         # видео-контейнер) — ffmpeg gdigrab, см. screen_capture.py ---
@@ -724,6 +747,8 @@ def record_and_save_video(
         if reason == "ended":
             _drain_audio_output_after_end(session)
 
+    except Exception as exc:
+        capture_error = exc
     finally:
         print("Останавливаю захват...")
         # Остановку видео (команда 'q' — ffmpeg дописывает контейнер) и звука
@@ -750,11 +775,28 @@ def record_and_save_video(
                     ffmpeg_audio_proc.kill()
         wait_video_capture(ffmpeg_video_proc, timeout=15)
 
+    if capture_error is not None:
+        raw_wav.unlink(missing_ok=True)
+        if final_video_only is not None:
+            final_video_only.unlink(missing_ok=True)
+        raise capture_error
+
     if ffmpeg_audio_proc is not None and ffmpeg_audio_proc.returncode not in (0, None):
         raise RuntimeError(
             f"ffmpeg завершился с ошибкой при захвате звука (код {ffmpeg_audio_proc.returncode}) "
             "— запись не удалась, см. вывод ffmpeg выше."
         )
+
+    # Allocate the final user-facing name only after capture handles are closed.
+    final_raw_wav, final_video_only_path, final_out = _build_paths(
+        dest_dir, out_name, is_video, container_id,
+    )
+    if raw_wav != final_raw_wav:
+        raw_wav.replace(final_raw_wav)
+    if is_video and final_video_only != final_video_only_path:
+        final_video_only.replace(final_video_only_path)
+    raw_wav = final_raw_wav
+    final_video_only = final_video_only_path
 
     if not raw_wav.exists() or raw_wav.stat().st_size == 0:
         raise RuntimeError("Аудиофайл записи пуст или не создан.")
