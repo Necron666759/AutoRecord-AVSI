@@ -217,7 +217,7 @@ def _autorecord_pid_is_alive(pid: int) -> bool:
         # На Windows некоторые версии возвращают WinError 87 для
         # недействительного PID; в остальных неоднозначных случаях безопаснее
         # не удалять каталог.
-        return platform.system() == "Windows"
+        return sys.platform == "win32"
     return True
 
 
