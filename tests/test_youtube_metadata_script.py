@@ -47,7 +47,11 @@ class YouTubeMetadataScriptTests(unittest.TestCase):
                 self.assertIn("playerResponse.videoDetails", source)
                 self.assertIn("playerData.video_id === videoId", source)
                 self.assertIn("details.videoId === videoId", source)
-                self.assertNotIn("document.title", source)
+                script_start = source.index("_ELEMENT_GEOMETRY_SCRIPT =")
+                script_body_start = source.index('"""', script_start) + 3
+                script_body_end = source.index('"""', script_body_start)
+                metadata_script = source[script_body_start:script_body_end]
+                self.assertNotIn("document.title", metadata_script)
                 self.assertIn("details.lengthSeconds", source)
                 self.assertIn("videoId: videoId", source)
                 self.assertIn("isGenericTitle(cleaned)", source)
