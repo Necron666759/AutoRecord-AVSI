@@ -401,7 +401,7 @@ def wait_for_video_end(
         if video_id and state_id and state_id != video_id:
             return "video_changed"
         state_src = (state.get("src") or "").strip()
-        if not video_id and expected_src and state_src and state_src != expected_src:
+        if expected_src and state_src and state_src != expected_src and (not video_id or not state_id):
             return "video_changed"
         if state.get("ended"):
             return "ended"
