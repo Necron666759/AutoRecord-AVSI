@@ -210,7 +210,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
             with self.subTest(path=path.relative_to(ROOT)):
                 source, helpers, clock = load_helpers(path)
                 session = FakeSession([])
-                if path.name == "auto_record_youtube.py":
+                if path in (ROOT / "auto_record_youtube.py", ROOT / "AppDir/usr/bin/auto_record_youtube.py"):
                     helpers["_pulse_sink_latency_seconds"] = lambda _source: None
                     helpers["_drain_audio_output_after_end"](session, "unavailable.monitor")
                 else:
