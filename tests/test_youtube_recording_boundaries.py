@@ -163,7 +163,8 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
     def test_title_wait_does_not_adopt_metadata_from_a_new_video(self):
         for path in YOUTUBE_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
-                _, helpers, _ = load_helpers(path)
+                source, helpers, _ = load_helpers(path)
+                self.assertIn("YouTube сменил видео до начала записи", source)
                 session = FakeSession([{
                     "videoId": "next",
                     "src": "new-source",
