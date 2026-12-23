@@ -121,6 +121,55 @@ FIREFOX_PROFILE_CACHE_DIR = Path.home() / ".cache" / "auto_record_suno" / "firef
 FIREFOX_BINARY_CACHE_FILE = Path.home() / ".cache" / "auto_record_suno" / "firefox_binary_path.txt"
 
 
+
+# --------------------------------------------------------------------------
+# Автоочистка профилей, оставшихся от AutoRecord-AVSI
+# --------------------------------------------------------------------------
+
+def cleanup_autorecord_firefox_profiles() -> None:
+    """Удаляет только регистрации и временные каталоги профилей AutoRecord.
+
+    Пользовательские профили Firefox и постоянный кэш firefox_profile
+    сохраняются. Перед изменением profiles.ini создаётся резервная копия.
+    """
+    if platform.system() == "Windows":
+        firefox_root = Path(os.environ.get("APPDATA", str(Path.home()))) / "Mozilla" / "Firefox"
+    else:
+        firefox_root = Path.home() / ".mozilla" / "firefox"
+    ini_path = firefox_root / "profiles.ini"
+
+    if ini_path.is_file():
+        parser = configparser.RawConfigParser()
+        try:
+            parser.read(ini_path, encoding="utf-8")
+            changed = False
+            for section in list(parser.sections()):
+                if not section.startswith("Profile"):
+                    continue
+                raw_path = parser.get(section, "Path", fallback="")
+                if not raw_path:
+                    continue
+                profile_path = Path(raw_path)
+                if not profile_path.is_absolute():
+                    profile_path = firefox_root / profile_path
+                resolved = str(profile_path.resolve()).lower()
+                cache_path = str(FIREFOX_PROFILE_CACHE_DIR.resolve()).lower()
+                if resolved == cache_path or "auto_record_suno_profile_" in resolved:
+                    parser.remove_section(section)
+                    changed = True
+            if changed:
+                shutil.copy2(ini_path, ini_path.with_suffix(".ini.autorecord-backup"))
+                with ini_path.open("w", encoding="utf-8") as stream:
+                    parser.write(stream)
+                print(f"Удалены старые регистрации профилей AutoRecord из {ini_path}.")
+        except (OSError, configparser.Error) as exc:
+            print(f"WARNING: не удалось очистить profiles.ini Firefox: {exc}", file=sys.stderr)
+
+    # Удаляем старые одноразовые копии; постоянный кэш не затрагиваем.
+    for stale_dir in Path(tempfile.gettempdir()).glob("auto_record_suno_profile_*"):
+        shutil.rmtree(stale_dir, ignore_errors=True)
+
+
 # --------------------------------------------------------------------------
 # Автозагрузка geckodriver (чтобы не нужно было скачивать вручную)
 # --------------------------------------------------------------------------
@@ -2544,6 +2593,8 @@ def main() -> int:
         print("Кэш профиля/бинарника Firefox очищен.")
         return 0
 
+    cleanup_autorecord_firefox_profiles()
+
     profile_path, firefox_binary, pending_close_pid, use_profile_copy = resolve_firefox_launch_plan(
         args.profile, args.firefox_binary, wait_timeout=args.firefox_wait_timeout,
         use_cache=not args.no_firefox_cache,
@@ -2636,6 +2687,7 @@ def main() -> int:
         print("\nОстановлено пользователем (Ctrl+C).")
     finally:
         session.quit()
+        cleanup_autorecord_firefox_profiles()
         if keepalive_proc is not None:
             keepalive_proc.stop()
         audio_isolator.stop()
