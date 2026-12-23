@@ -209,15 +209,41 @@ _ELEMENT_GEOMETRY_SCRIPT = """
 const el = document.querySelector('video');
 if (!el) return null;
 const rect = el.getBoundingClientRect();
+
+// YouTube is a single-page app: document.title can remain just "YouTube"
+// after navigation. Prefer metadata belonging to the active player.
+let playerResponse = window.ytInitialPlayerResponse || null;
+try {
+    const player = document.querySelector('ytd-player');
+    if (!playerResponse && player && player.player_) {
+        playerResponse = player.player_.getPlayerResponse();
+    }
+} catch (_) {}
+const details = (playerResponse && playerResponse.videoDetails) || {};
+const cleanTitle = value => (value || '').replace(/\\s*-\\s*YouTube\\s*$/, '').trim();
+const isGenericTitle = value => !value || /^(youtube|home|)$/.test(value.toLowerCase());
 let title = '';
-try { title = (document.title || '').replace(/\\s*-\\s*YouTube\\s*$/, ''); } catch (_) {}
+for (const candidate of [
+    details.title,
+    document.querySelector('meta[property="og:title"]')?.content,
+    document.title
+]) {
+    const cleaned = cleanTitle(candidate);
+    if (!isGenericTitle(cleaned)) { title = cleaned; break; }
+}
+const videoId = details.videoId ||
+    new URLSearchParams(window.location.search).get('v') || '';
+const playerDuration = Number(details.lengthSeconds);
+const duration = Number.isFinite(playerDuration) && playerDuration > 0
+    ? playerDuration : (Number.isFinite(el.duration) ? el.duration : -1);
 return {
-    duration: Number.isFinite(el.duration) ? el.duration : -1,
+    duration: duration,
     readyState: el.readyState,
     paused: !!el.paused,
     ended: !!el.ended,
     src: el.currentSrc || el.src || '',
     title: title,
+    videoId: videoId,
     videoWidth: el.videoWidth,
     videoHeight: el.videoHeight,
     rectLeft: rect.left,
@@ -335,8 +361,13 @@ def record_and_save_video(
     is_video = container is not None and container.kind == "video"
 
     out_suffix = output_suffix_for_container(container_id) if not is_video else container.extension
-    out_name = args.out_name or sanitize_filename(info.get("title", ""))
-    print(f"Обнаружено видео: \"{info.get('title', '')}\"")
+    detected_title = (info.get("title") or "").strip()
+    if not detected_title:
+        video_id = (info.get("videoId") or "").strip()
+        detected_title = f"YouTube_{video_id}" if video_id else "YouTube_video"
+        print("WARNING: название ролика не найдено в метаданных; использую идентификатор видео.", file=sys.stderr)
+    out_name = args.out_name or sanitize_filename(detected_title)
+    print(f"Обнаружено видео: \"{detected_title}\"")
 
     duration = info.get("duration", -1)
     expected_time = duration if duration and duration > 0 else 3600
