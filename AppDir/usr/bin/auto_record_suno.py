@@ -121,6 +121,22 @@ FIREFOX_PROFILE_CACHE_DIR = Path.home() / ".cache" / "auto_record_suno" / "firef
 FIREFOX_BINARY_CACHE_FILE = Path.home() / ".cache" / "auto_record_suno" / "firefox_binary_path.txt"
 
 
+def _autorecord_pid_is_alive(pid: int) -> bool:
+    """Проверяет, существует ли процесс-владелец временного профиля."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        # При неоднозначной ошибке безопаснее сохранить каталог.
+        return True
+    return True
+
+
 def _autorecord_profile_is_running(profile_dir: Path) -> bool | None:
     """Проверяет, использует ли живой Firefox именно этот временный профиль.
 
