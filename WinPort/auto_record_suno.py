@@ -265,7 +265,7 @@ def _windows_profile_lock_is_held(profile_dir: Path) -> bool | None:
     kernel32.CloseHandle.restype = ctypes.c_int
 
     handle = kernel32.CreateFileW(
-        str(lock_file), 0xC0000000, 0x00000007, None, 3, 0x00000080, None
+        str(lock_file), 0x80000000, 0x00000007, None, 3, 0x00000080, None
     )
     invalid_handle = ctypes.c_void_p(-1).value
     if handle in (None, invalid_handle):
@@ -279,7 +279,7 @@ def _windows_profile_lock_is_held(profile_dir: Path) -> bool | None:
         if not kernel32.LockFileEx(handle, 0x00000003, 0, 1, 0,
                                    ctypes.byref(overlapped)):
             error = ctypes.get_last_error()
-            return True if error in (33, 158) else None
+            return True if error == 33 else None
         kernel32.UnlockFileEx(handle, 0, 1, 0, ctypes.byref(overlapped))
         return False
     finally:
