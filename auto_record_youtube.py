@@ -309,35 +309,22 @@ def _is_new_video(info, previous_identity):
     return identity != previous_identity
 
 
-def _pulse_monitor_latency_seconds(monitor_source):
-    """Return the maximum live latency of Firefox streams routed to our null sink."""
+def _parse_pulse_monitor_latency(monitor_source, sinks_output, sink_inputs_output):
+    """Parse pactl output and return queued latency for sink inputs on our isolated sink."""
     suffix = ".monitor"
     if not monitor_source or not monitor_source.endswith(suffix):
         return None
     sink_name = monitor_source[:-len(suffix)]
-    try:
-        sinks_result = subprocess.run(
-            ["pactl", "list", "sinks"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=3,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-
     sink_index = None
-    for block in sinks_result.stdout.split("\nSink #"):
+    for block in sinks_output.split("\nSink #"):
+        lines = block.splitlines()
+        header = lines[0].strip() if lines else ""
+        if header.startswith("Sink #"):
+            header = header.partition("#")[2].strip()
+        header = header.split()[0] if header else ""
+        candidate_index = int(header) if header.isdigit() else None
         name = None
-        index_text = block.splitlines()[0].strip() if block.splitlines() else ""
-        if index_text.startswith("Sink #"):
-            index_text = index_text.partition("#")[2].strip()
-        index_text = index_text.split()[0] if index_text else ""
-        if index_text.isdigit():
-            candidate_index = int(index_text)
-        else:
-            candidate_index = None
-        for line in block.splitlines():
+        for line in lines:
             stripped = line.strip()
             if stripped.startswith("Name:"):
                 name = stripped.partition(":")[2].strip()
@@ -348,19 +335,8 @@ def _pulse_monitor_latency_seconds(monitor_source):
     if sink_index is None:
         return None
 
-    try:
-        inputs_result = subprocess.run(
-            ["pactl", "list", "sink-inputs"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=3,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-
     latencies = []
-    for block in inputs_result.stdout.split("\nSink Input #"):
+    for block in sink_inputs_output.split("\nSink Input #"):
         target_sink = None
         latency = None
         for line in block.splitlines():
@@ -379,10 +355,31 @@ def _pulse_monitor_latency_seconds(monitor_source):
                         latency = None
         if target_sink == sink_index and latency is not None:
             latencies.append(latency)
-
-    # No active stream on the isolated sink means there is no queued Firefox
-    # sink-input audio left to wait for.
     return max(latencies) if latencies else 0.0
+
+
+def _pulse_monitor_latency_seconds(monitor_source):
+    """Query the measured latency of Firefox sink-inputs on the isolated PulseAudio sink."""
+    try:
+        sinks_result = subprocess.run(
+            ["pactl", "list", "sinks"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=3,
+        )
+        inputs_result = subprocess.run(
+            ["pactl", "list", "sink-inputs"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return _parse_pulse_monitor_latency(
+        monitor_source, sinks_result.stdout, inputs_result.stdout
+    )
 
 
 def _drain_audio_output_after_end(session, monitor_source):
