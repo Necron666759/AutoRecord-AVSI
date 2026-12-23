@@ -263,6 +263,24 @@ return {
 """
 
 
+def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
+    """Повторно запрашивает метаданные активного ролика, пока YouTube их не заполнит."""
+    deadline = time.monotonic() + timeout
+    while not (info.get("title") or "").strip() and time.monotonic() < deadline:
+        time.sleep(poll_interval)
+        try:
+            refreshed = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
+            if refreshed is not None:
+                if (refreshed.get("title") or "").strip():
+                    info["title"] = refreshed["title"]
+                if refreshed.get("videoId"):
+                    info["videoId"] = refreshed["videoId"]
+        except Exception:
+            # Временная ошибка WebDriver не должна прерывать запись.
+            continue
+    return (info.get("title") or "").strip()
+
+
 def try_maximize_and_fullscreen(session: GeckoSession) -> None:
     """Наилучшее усилие: разворачиваем окно Firefox на весь экран и
     пытаемся перевести video-элемент в fullscreen (может не сработать без
@@ -364,7 +382,8 @@ def record_and_save_video(
     is_video = container is not None and container.kind == "video"
 
     out_suffix = output_suffix_for_container(container_id) if not is_video else container.extension
-    detected_title = (info.get("title") or "").strip()
+    # YouTube may populate title metadata only after playback begins.
+    detected_title = _wait_for_video_title(session, info)
     if not detected_title:
         video_id = (info.get("videoId") or "").strip()
         detected_title = f"YouTube_{video_id}" if video_id else "YouTube_video"
