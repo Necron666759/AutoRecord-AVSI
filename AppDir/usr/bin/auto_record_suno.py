@@ -1758,6 +1758,30 @@ def navigate_with_retry(session: "GeckoSession", url: str) -> None:
             raise
 
 
+def _create_isolated_firefox_app_data():
+    """Создаёт отдельные каталоги Firefox application data для WebDriver-сессии.
+
+    Firefox может обновлять profiles.ini/installs.ini и базу Profile Groups
+    даже при запуске с явно указанным -profile. Переменные MOZ_APP_DATA и
+    MOZ_LOCAL_APP_DATA перенаправляют эти служебные данные в одноразовый
+    каталог AutoRecord, не затрагивая пользовательский ~/.mozilla/firefox
+    (или системный аналог на Windows).
+    """
+    temp_root = tempfile.TemporaryDirectory(prefix="auto_record_suno_firefox_data_")
+    root = Path(temp_root.name)
+    app_data_dir = root / "AppData"
+    local_app_data_dir = root / "LocalAppData"
+    app_data_dir.mkdir()
+    local_app_data_dir.mkdir()
+
+    driver_env = os.environ.copy()
+    # Переопределение действует только для geckodriver и запущенного им
+    # Firefox; окружение основного процесса AutoRecord не меняется.
+    driver_env["MOZ_APP_DATA"] = str(app_data_dir)
+    driver_env["MOZ_LOCAL_APP_DATA"] = str(local_app_data_dir)
+    return temp_root, driver_env
+
+
 class GeckoSession:
     """Тонкая обёртка над geckodriver HTTP API — то, что делает selenium, но напрямую."""
 
@@ -1792,11 +1816,13 @@ class GeckoSession:
             print("Процесс firefox-bin закрыт.")
             _debug_dump_firefox_bin_processes("сразу после попытки закрытия исходного процесса, до старта новой копии")
 
+        self._firefox_app_data_tmp, driver_env = _create_isolated_firefox_app_data()
         self.port = find_free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
         self.proc = subprocess.Popen(
             [geckodriver_path, "--port", str(self.port)],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            env=driver_env,
         )
         self._wait_ready()
 
@@ -1898,6 +1924,9 @@ class GeckoSession:
             self.proc.kill()
         if self._profile_copy_dir is not None:
             shutil.rmtree(self._profile_copy_dir, ignore_errors=True)
+        if self._firefox_app_data_tmp is not None:
+            self._firefox_app_data_tmp.cleanup()
+            self._firefox_app_data_tmp = None
 
 
 # --------------------------------------------------------------------------
