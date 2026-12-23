@@ -61,6 +61,7 @@ import argparse
 import json
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -308,11 +309,45 @@ def _is_new_video(info, previous_identity):
     return identity != previous_identity
 
 
-AUDIO_OUTPUT_DRAIN_SECONDS = 2.5
+def _pulse_sink_latency_seconds(monitor_source):
+    """Return the live PulseAudio sink latency for the captured monitor, if available."""
+    suffix = ".monitor"
+    if not monitor_source or not monitor_source.endswith(suffix):
+        return None
+    sink_name = monitor_source[:-len(suffix)]
+    try:
+        result = subprocess.run(
+            ["pactl", "list", "sinks"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    for block in result.stdout.split("\nSink #"):
+        name = None
+        latency = None
+        for line in block.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("Name:"):
+                name = stripped.partition(":")[2].strip()
+            elif stripped.startswith("Latency:"):
+                # pactl reports measured latency first, configured latency second.
+                value = stripped.partition(":")[2].strip().split()
+                if len(value) >= 2 and value[1].lower().startswith("usec"):
+                    try:
+                        latency = max(0.0, float(value[0]) / 1_000_000.0)
+                    except ValueError:
+                        latency = None
+        if name == sink_name:
+            return latency
+    return None
 
 
-def _drain_audio_output_after_end(session):
-    """Pause the ended player and let already-rendered audio leave the output buffer."""
+def _drain_audio_output_after_end(session, monitor_source):
+    """Pause the ended player and wait for the sink's measured queued-audio latency."""
     try:
         session.execute_script("""
             const el = document.querySelector('video');
@@ -326,7 +361,38 @@ def _drain_audio_output_after_end(session):
         # The ended event is authoritative; a transient WebDriver error must
         # not prevent the capture processes from being finalized.
         pass
-    time.sleep(AUDIO_OUTPUT_DRAIN_SECONDS)
+
+    latency = _pulse_sink_latency_seconds(monitor_source)
+    if latency is None:
+        print(
+            "WARNING: не удалось получить фактическую задержку PulseAudio; "
+            "завершаю захват без произвольной фиксированной паузы.",
+            file=sys.stderr,
+        )
+        return
+    if latency > 0:
+        print(f"Ожидаю опустошения аудиобуфера PulseAudio: {latency:.3f}s")
+        time.sleep(latency)
+
+
+def _stop_parec_capture(parec_proc, timeout=10):
+    """Ask parec to stop cleanly so EOF can drain through FFmpeg's stdin."""
+    if parec_proc is None or parec_proc.poll() is not None:
+        return
+    try:
+        parec_proc.send_signal(signal.SIGINT)
+    except OSError:
+        pass
+    try:
+        parec_proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Last-resort cleanup only; normal shutdown is SIGINT -> pipe EOF.
+        parec_proc.terminate()
+        try:
+            parec_proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            parec_proc.kill()
+            parec_proc.wait()
 
 
 def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
@@ -633,18 +699,15 @@ def record_and_save_video(
                 stop_event.set()
         print(f"Событие окончания: {reason}")
         if reason == "ended":
-            _drain_audio_output_after_end(session)
+            _drain_audio_output_after_end(session, monitor_source)
 
     finally:
         print("Останавливаю захват...")
-        for proc in (parec_proc, ffmpeg_video_proc):
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-        if parec_proc is not None:
-            try:
-                parec_proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                parec_proc.kill()
+        # Stop the PulseAudio reader cleanly first. Its stdout closes with
+        # EOF, allowing FFmpeg to consume delivered PCM and finalize the WAV.
+        _stop_parec_capture(parec_proc)
+        if ffmpeg_video_proc is not None and ffmpeg_video_proc.poll() is None:
+            ffmpeg_video_proc.terminate()
         if ffmpeg_audio_proc is not None:
             try:
                 ffmpeg_audio_proc.wait(timeout=10)
