@@ -138,7 +138,7 @@ jobs:
           test -n "$LINUX_ARTIFACT_ID"
           test -n "$WINDOWS_ARTIFACT_ID"
 
-          cat > release-notes.md <<RELEASE_NOTES
+          cat > release-notes.md <<'RELEASE_NOTES'
           # Auto Record — What's New and Fixed in Version 1.1.1
 
           ## YouTube Recording and File Naming
@@ -155,11 +155,12 @@ jobs:
 
           ### SHA-256 Checksums
 
-          - [SHA256SUMS-linux.txt — Linux checksum](https://api.github.com/repos/Necron666759/AutoRecord-AVSI/actions/artifacts/${LINUX_ARTIFACT_ID}/zip)
-          - [SHA256SUMS-windows.txt — Windows checksum](https://api.github.com/repos/Necron666759/AutoRecord-AVSI/actions/artifacts/${WINDOWS_ARTIFACT_ID}/zip)
+          - [SHA256SUMS-linux.txt — Linux checksum](https://api.github.com/repos/Necron666759/AutoRecord-AVSI/actions/artifacts/LINUX_ARTIFACT_ID_PLACEHOLDER/zip)
+          - [SHA256SUMS-windows.txt — Windows checksum](https://api.github.com/repos/Necron666759/AutoRecord-AVSI/actions/artifacts/WINDOWS_ARTIFACT_ID_PLACEHOLDER/zip)
 
           *Note: Checksum files are provided as GitHub Actions artifacts.*
           RELEASE_NOTES
+          sed -i "s/LINUX_ARTIFACT_ID_PLACEHOLDER/${LINUX_ARTIFACT_ID}/g; s/WINDOWS_ARTIFACT_ID_PLACEHOLDER/${WINDOWS_ARTIFACT_ID}/g" release-notes.md
 
           gh release create "$GITHUB_REF_NAME" release-dist/* \
             --repo Necron666759/AutoRecord-AVSI \
