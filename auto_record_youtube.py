@@ -61,6 +61,7 @@ import argparse
 import json
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -258,6 +259,7 @@ return {
     readyState: el.readyState,
     paused: !!el.paused,
     ended: !!el.ended,
+    currentTime: Number(el.currentTime) || 0,
     src: el.currentSrc || el.src || '',
     title: title,
     videoId: videoId,
@@ -275,15 +277,199 @@ return {
 
 
 def _video_identity(info):
-    """Stable identity for the currently playing YouTube item."""
+    """Identity combines YouTube ID with the active media source."""
     if not info:
         return ""
-    return (info.get("videoId") or info.get("src") or "").strip()
+    video_id = (info.get("videoId") or "").strip()
+    src = (info.get("src") or "").strip()
+    if video_id and src:
+        return f"{video_id}::{src}"
+    return video_id or src
 
 
 def _is_new_video(info, previous_identity):
     identity = _video_identity(info)
-    return bool(identity) and identity != previous_identity
+    if not identity or identity == previous_identity:
+        return False
+
+    video_id = (info.get("videoId") or "").strip()
+    src = (info.get("src") or "").strip()
+    previous_id, separator, previous_src = (previous_identity or "").partition("::")
+
+    # A reused/stale YouTube ID is not enough to identify an item. Accept a
+    # changed media source as a new item only at the start of playback; this
+    # avoids treating a mid-stream source refresh as a new video.
+    if separator and video_id and video_id == previous_id:
+        try:
+            current_time = float(info.get("currentTime") or 0.0)
+        except (TypeError, ValueError):
+            current_time = 0.0
+        return bool(src and previous_src and src != previous_src and current_time <= 5.0)
+
+    return identity != previous_identity
+
+
+def _parse_pulse_monitor_latency(
+    monitor_source, sinks_output, sink_inputs_output,
+    sources_output, source_outputs_output,
+):
+    """Parse measured playback and capture-buffer latency for the isolated Firefox sink."""
+    suffix = ".monitor"
+    if not monitor_source or not monitor_source.endswith(suffix):
+        return None
+    sink_name = monitor_source[:-len(suffix)]
+
+    def find_index(output, header_prefix, name_prefix, target_name):
+        for block in output.split("\n" + header_prefix):
+            lines = block.splitlines()
+            header = lines[0].strip() if lines else ""
+            if header.startswith(header_prefix):
+                header = header.partition("#")[2].strip()
+            header = header.split()[0] if header else ""
+            index = int(header) if header.isdigit() else None
+            name = None
+            for line in lines:
+                stripped = line.strip()
+                if stripped.startswith(name_prefix):
+                    name = stripped.partition(":")[2].strip()
+                    break
+            if name == target_name:
+                return index
+        return None
+
+    def latency_usec(line):
+        value = line.partition(":")[2].strip().split()
+        if len(value) < 2 or not value[1].lower().startswith("usec"):
+            return None
+        try:
+            return max(0.0, float(value[0]) / 1_000_000.0)
+        except ValueError:
+            return None
+
+    sink_index = find_index(sinks_output, "Sink #", "Name:", sink_name)
+    source_index = find_index(sources_output, "Source #", "Name:", monitor_source)
+    if sink_index is None or source_index is None:
+        return None
+
+    playback_latencies = []
+    for block in sink_inputs_output.split("\nSink Input #"):
+        target_sink = None
+        buffer_latency = None
+        sink_latency = None
+        for line in block.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("Sink:"):
+                try:
+                    target_sink = int(stripped.partition(":")[2].strip())
+                except ValueError:
+                    target_sink = None
+            elif stripped.startswith("Buffer Latency:"):
+                buffer_latency = latency_usec(stripped)
+            elif stripped.startswith("Sink Latency:"):
+                sink_latency = latency_usec(stripped)
+        if target_sink == sink_index:
+            playback_latencies.append((buffer_latency or 0.0) + (sink_latency or 0.0))
+
+    capture_latencies = []
+    for block in source_outputs_output.split("\nSource Output #"):
+        target_source = None
+        buffer_latency = None
+        source_latency = None
+        for line in block.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("Source:"):
+                try:
+                    target_source = int(stripped.partition(":")[2].strip())
+                except ValueError:
+                    target_source = None
+            elif stripped.startswith("Buffer Latency:"):
+                buffer_latency = latency_usec(stripped)
+            elif stripped.startswith("Source Latency:"):
+                source_latency = latency_usec(stripped)
+        if target_source == source_index:
+            capture_latencies.append((buffer_latency or 0.0) + (source_latency or 0.0))
+
+    # Source-output buffer latency is the backlog waiting to be read by parec;
+    # source latency is the monitor's own timing contribution. Sink-input
+    # latency covers Firefox samples still queued on the isolated sink.
+    return max(
+        max(playback_latencies, default=0.0),
+        max(capture_latencies, default=0.0),
+    )
+
+
+def _pulse_monitor_latency_seconds(monitor_source):
+    """Query live Firefox playback and parec capture latency from PulseAudio."""
+    try:
+        outputs = {}
+        for kind in ("sinks", "sink-inputs", "sources", "source-outputs"):
+            outputs[kind] = subprocess.run(
+                ["pactl", "list", kind],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=2,
+            ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return _parse_pulse_monitor_latency(
+        monitor_source,
+        outputs["sinks"],
+        outputs["sink-inputs"],
+        outputs["sources"],
+        outputs["source-outputs"],
+    )
+
+
+def _drain_audio_output_after_end(session, monitor_source):
+    """Pause the ended player and wait for its measured queued-audio latency."""
+    # Measure before pausing: pausing the player may reset the stream's live
+    # latency, while the already-queued PCM still needs to reach parec.
+    latency = _pulse_monitor_latency_seconds(monitor_source)
+    try:
+        session.execute_script("""
+            const el = document.querySelector('video');
+            if (el) el.pause();
+            const player = document.querySelector('ytd-player');
+            if (player && player.player_ && typeof player.player_.pauseVideo === 'function') {
+                player.player_.pauseVideo();
+            }
+        """)
+    except Exception:
+        # The ended event is authoritative; a transient WebDriver error must
+        # not prevent the capture processes from being finalized.
+        pass
+
+    if latency is None:
+        print(
+            "WARNING: не удалось получить фактическую задержку PulseAudio; "
+            "завершаю захват без произвольной фиксированной паузы.",
+            file=sys.stderr,
+        )
+        return
+    if latency > 0:
+        print(f"Ожидаю опустошения аудиобуфера PulseAudio: {latency:.3f}s")
+        time.sleep(latency)
+
+
+def _stop_parec_capture(parec_proc, timeout=10):
+    """Ask parec to stop cleanly so EOF can drain through FFmpeg's stdin."""
+    if parec_proc is None or parec_proc.poll() is not None:
+        return
+    try:
+        parec_proc.send_signal(signal.SIGINT)
+    except OSError:
+        pass
+    try:
+        parec_proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Last-resort cleanup only; normal shutdown is SIGINT -> pipe EOF.
+        parec_proc.terminate()
+        try:
+            parec_proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            parec_proc.kill()
+            parec_proc.wait()
 
 
 def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
@@ -301,7 +487,11 @@ def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
             refreshed_src = (refreshed.get("src") or "").strip()
             if expected_id and refreshed_id and refreshed_id != expected_id:
                 break
-            if not expected_id and expected_src and refreshed_src and refreshed_src != expected_src:
+            try:
+                refreshed_time = float(refreshed.get("currentTime") or 0.0)
+            except (TypeError, ValueError):
+                refreshed_time = 0.0
+            if expected_src and refreshed_src and refreshed_src != expected_src and refreshed_time <= 5.0:
                 break
             if (refreshed.get("title") or "").strip():
                 info["title"] = refreshed["title"]
@@ -437,7 +627,14 @@ def wait_for_video_end(
         if video_id and state_id and state_id != video_id:
             return "video_changed"
         state_src = (state.get("src") or "").strip()
-        if expected_src and state_src and state_src != expected_src and (not video_id or not state_id):
+        try:
+            state_time = float(state.get("currentTime") or 0.0)
+        except (TypeError, ValueError):
+            state_time = 0.0
+        if (
+            expected_src and state_src and state_src != expected_src
+            and state_time <= 5.0
+        ):
             return "video_changed"
         if time.monotonic() >= deadline:
             break
@@ -507,11 +704,16 @@ def record_and_save_video(
     current_id = (current_info.get("videoId") or "").strip()
     original_src = (info.get("src") or "").strip()
     current_src = (current_info.get("src") or "").strip()
-    changed_video = (
-        original_id and current_id and original_id != current_id
-    ) or (
-        not (original_id and current_id)
-        and original_src and current_src and original_src != current_src
+    try:
+        current_time = float(current_info.get("currentTime") or 0.0)
+    except (TypeError, ValueError):
+        current_time = 0.0
+    changed_video = bool(
+        (original_id and current_id and original_id != current_id)
+        or (
+            original_src and current_src and original_src != current_src
+            and current_time <= 5.0
+        )
     )
     if changed_video:
         raise RuntimeError("YouTube сменил видео до начала записи; повторно обнаруживаю активный ролик.")
@@ -573,17 +775,16 @@ def record_and_save_video(
             if stop_event is not None:
                 stop_event.set()
         print(f"Событие окончания: {reason}")
+        if reason == "ended":
+            _drain_audio_output_after_end(session, monitor_source)
 
     finally:
         print("Останавливаю захват...")
-        for proc in (parec_proc, ffmpeg_video_proc):
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-        if parec_proc is not None:
-            try:
-                parec_proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                parec_proc.kill()
+        # Stop the PulseAudio reader cleanly first. Its stdout closes with
+        # EOF, allowing FFmpeg to consume delivered PCM and finalize the WAV.
+        _stop_parec_capture(parec_proc)
+        if ffmpeg_video_proc is not None and ffmpeg_video_proc.poll() is None:
+            ffmpeg_video_proc.terminate()
         if ffmpeg_audio_proc is not None:
             try:
                 ffmpeg_audio_proc.wait(timeout=10)

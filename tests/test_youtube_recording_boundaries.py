@@ -27,8 +27,10 @@ class FakeSession:
     def __init__(self, snapshots):
         self.snapshots = iter(snapshots)
         self.last_snapshot = None
+        self.scripts = []
 
-    def execute_script(self, _script):
+    def execute_script(self, script):
+        self.scripts.append(script)
         try:
             self.last_snapshot = next(self.snapshots)
         except StopIteration:
@@ -39,17 +41,20 @@ class FakeSession:
 def load_helpers(path):
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
-    wanted = {
+    required = {
         "_video_identity",
         "_is_new_video",
         "_wait_for_video_title",
         "wait_for_video_end",
+        "_drain_audio_output_after_end",
     }
+    optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture"}
     functions = [
         node for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name in wanted
+        if isinstance(node, ast.FunctionDef) and node.name in required | optional
     ]
-    if {node.name for node in functions} != wanted:
+    found = {node.name for node in functions}
+    if not required <= found:
         raise AssertionError(f"Missing recording-boundary helpers in {path}")
     module = ast.Module(body=functions, type_ignores=[])
     clock = FakeClock()
@@ -58,6 +63,8 @@ def load_helpers(path):
         "sys": sys,
         "GeckoSession": object,
         "_ELEMENT_GEOMETRY_SCRIPT": "metadata-script",
+        "subprocess": __import__("subprocess"),
+        "signal": __import__("signal"),
     }
     exec(compile(module, str(path), "exec"), namespace)
     return source, namespace, clock
@@ -163,6 +170,126 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                         ),
                         "video_changed",
                     )
+
+    def test_stale_video_id_with_new_source_is_detected_only_at_playback_start(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                is_new = helpers["_is_new_video"]
+                previous = "stale-id::old-source"
+                self.assertTrue(is_new({
+                    "videoId": "stale-id", "src": "new-source", "currentTime": 0.2,
+                }, previous))
+                self.assertFalse(is_new({
+                    "videoId": "stale-id", "src": "refreshed-source", "currentTime": 42.0,
+                }, previous))
+
+    def test_wait_for_video_end_detects_source_transition_with_stale_id(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                session = FakeSession([
+                    {
+                        "videoId": "stale-id", "src": "old-source",
+                        "currentTime": 198.0, "duration": 200.0, "ended": False,
+                    },
+                    {
+                        "videoId": "stale-id", "src": "new-source",
+                        "currentTime": 0.1, "duration": 180.0, "ended": False,
+                    },
+                ])
+                self.assertEqual(
+                    helpers["wait_for_video_end"](
+                        session, 200.0, video_id="stale-id", expected_src="old-source",
+                    ),
+                    "video_changed",
+                )
+
+    def test_audio_tail_boundary_pauses_player_without_fixed_delay(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                source, helpers, clock = load_helpers(path)
+                session = FakeSession([])
+                if path in (ROOT / "auto_record_youtube.py", ROOT / "AppDir/usr/bin/auto_record_youtube.py"):
+                    helpers["_pulse_monitor_latency_seconds"] = lambda _source: None
+                    helpers["_drain_audio_output_after_end"](session, "unavailable.monitor")
+                else:
+                    helpers["_drain_audio_output_after_end"](session)
+                self.assertEqual(clock.now, 0.0)
+                self.assertEqual(len(session.scripts), 1)
+                self.assertIn("el.pause()", session.scripts[0])
+                self.assertIn("pauseVideo()", session.scripts[0])
+                self.assertNotIn("AUDIO_OUTPUT_DRAIN_SECONDS", source)
+
+    def test_linux_drain_uses_playback_and_parec_capture_latency(self):
+        path = ROOT / "auto_record_youtube.py"
+        _, helpers, _ = load_helpers(path)
+        sinks = "Sink #7\n    Name: auto_record_suno_capture_123\n"
+        sink_inputs = (
+            "Sink Input #42\n    Sink: 7\n"
+            "    Buffer Latency: 125000 usec\n"
+            "    Sink Latency: 20000 usec\n"
+            "Sink Input #43\n    Sink: 2\n"
+            "    Latency: 900000 usec, configured 900000 usec\n"
+        )
+        sources = "Source #4\n    Name: auto_record_suno_capture_123.monitor\n"
+        source_outputs = (
+            "Source Output #10\n    Source: 4\n"
+            "    Buffer Latency: 400000 usec\n"
+            "    Source Latency: 10000 usec\n"
+            "Source Output #11\n    Source: 2\n"
+            "    Buffer Latency: 900000 usec\n"
+            "    Source Latency: 10000 usec\n"
+        )
+        parse = helpers["_parse_pulse_monitor_latency"]
+        self.assertAlmostEqual(
+            parse(
+                "auto_record_suno_capture_123.monitor",
+                sinks, sink_inputs, sources, source_outputs,
+            ),
+            0.410,
+        )
+        self.assertIsNone(
+            parse("missing.monitor", sinks, sink_inputs, sources, source_outputs)
+        )
+        self.assertEqual(
+            parse(
+                "auto_record_suno_capture_123.monitor",
+                sinks, "", sources, "",
+            ),
+            0.0,
+        )
+
+    def test_linux_parec_shutdown_requests_sigint_before_waiting(self):
+        path = ROOT / "auto_record_youtube.py"
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+        nodes = [
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_stop_parec_capture"
+        ]
+
+        class FakeProc:
+            def __init__(self):
+                self.sent = []
+                self.waited = []
+            def poll(self):
+                return None
+            def send_signal(self, value):
+                self.sent.append(value)
+            def wait(self, timeout=None):
+                self.waited.append(timeout)
+
+        import signal
+        proc = FakeProc()
+        namespace = {
+            "signal": signal,
+            "subprocess": __import__("subprocess"),
+        }
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), namespace)
+        namespace["_stop_parec_capture"](proc)
+        self.assertEqual(proc.sent, [signal.SIGINT])
+        self.assertEqual(proc.waited, [10])
 
     def test_timeout_uses_remaining_duration_without_ten_second_extension(self):
         for path in YOUTUBE_SCRIPTS:
