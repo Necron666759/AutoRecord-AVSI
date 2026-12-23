@@ -108,6 +108,11 @@ jobs:
     needs: [appimage, windows]
     if: github.event_name == 'push' && github.ref == 'refs/tags/v1.1.0'
     steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+
       - name: Download all build artifacts
         uses: actions/download-artifact@v6
         with:
@@ -128,10 +133,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" release-dist/* \
-            --title "Auto Record — Audio/Video Stream Interceptor 1.1.0" \
-            --latest \
-            --notes "## Auto Record — Audio/Video Stream Interceptor 1.1.0
+          cat > release-notes.md <<'RELEASE_NOTES'
+          ## Auto Record — Audio/Video Stream Interceptor 1.1.0
 
           Reproducible release packages built from the `v1.1.0` tag.
 
@@ -141,4 +144,11 @@ jobs:
           - `AVSI-x86_64-Setup-1.1.0.exe` — Windows x86_64 installer
 
           SHA-256 checksum files for Linux and Windows packages are attached.
-          MSI is not included."
+          MSI is not included.
+          RELEASE_NOTES
+
+          gh release create "$GITHUB_REF_NAME" release-dist/* \
+            --repo Necron666759/AutoRecord-AVSI \
+            --title "Auto Record — Audio/Video Stream Interceptor 1.1.0" \
+            --latest \
+            --notes-file release-notes.md
