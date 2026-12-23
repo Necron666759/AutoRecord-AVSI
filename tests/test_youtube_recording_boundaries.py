@@ -50,6 +50,7 @@ def load_helpers(path):
         "wait_for_video_end",
         "_drain_audio_output_after_end",
         "_wav_audio_frame_count",
+        "_wav_audio_duration",
     }
     optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture"}
     functions = [
@@ -357,6 +358,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                         wav_file.setframerate(96000)
                         wav_file.writeframes(b"\\x00\\x00\\x00" * 960)
                     self.assertEqual(helpers["_wav_audio_frame_count"](empty), 960)
+                    self.assertAlmostEqual(helpers["_wav_audio_duration"](empty), 0.01)
 
     def test_same_video_is_not_accepted_as_the_next_recording(self):
         for path in YOUTUBE_SCRIPTS:
