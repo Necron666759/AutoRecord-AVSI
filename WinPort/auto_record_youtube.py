@@ -232,20 +232,21 @@ try {
 } catch (_) {}
 playerResponse = playerResponse || window.ytInitialPlayerResponse || null;
 const details = (playerResponse && playerResponse.videoDetails) || {};
+const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
+// The watch URL is updated by YouTube's SPA navigation; playerData and
+// playerResponse can briefly describe the previous item during that transition.
+const videoId = urlVideoId || playerData.video_id || details.videoId || '';
 const cleanTitle = value => (value || '').replace(/\\s*-\\s*YouTube\\s*$/, '').trim();
 const isGenericTitle = value => !value || /^(youtube|home|)$/.test(value.toLowerCase());
 let title = '';
+// Never trust DOM/page titles here: they can still belong to the previous SPA item.
 for (const candidate of [
-    details.title,
-    playerData.title,
-    document.querySelector('meta[property="og:title"]')?.content,
-    document.title
+    playerData.video_id === videoId ? playerData.title : '',
+    details.videoId === videoId ? details.title : ''
 ]) {
     const cleaned = cleanTitle(candidate);
     if (!isGenericTitle(cleaned)) { title = cleaned; break; }
 }
-const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
-const videoId = playerData.video_id || details.videoId || urlVideoId || '';
 const playerDuration = Number(details.lengthSeconds);
 const duration = Number.isFinite(playerDuration) && playerDuration > 0
     ? playerDuration : (Number.isFinite(el.duration) ? el.duration : -1);
@@ -326,7 +327,9 @@ def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
     deadline = time.monotonic() + timeout
     expected_id = (info.get("videoId") or "").strip()
     expected_src = (info.get("src") or "").strip()
-    while not (info.get("title") or "").strip() and time.monotonic() < deadline:
+    # The first snapshot can contain a stale title from the previous SPA item.
+    info["title"] = ""
+    while time.monotonic() < deadline:
         time.sleep(poll_interval)
         try:
             refreshed = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
@@ -344,6 +347,7 @@ def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
                 break
             if (refreshed.get("title") or "").strip():
                 info["title"] = refreshed["title"]
+                return info["title"]
             if refreshed_id and not expected_id:
                 info["videoId"] = refreshed_id
         except Exception:
