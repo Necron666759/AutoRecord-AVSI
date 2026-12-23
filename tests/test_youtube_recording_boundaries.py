@@ -235,7 +235,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                     "video_changed",
                 )
 
-    def test_audio_tail_boundary_pauses_player_without_fixed_delay(self):
+    def test_audio_tail_boundary_does_not_pause_ended_player(self):
         for path in YOUTUBE_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
                 source, helpers, clock = load_helpers(path)
@@ -246,9 +246,9 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                 else:
                     helpers["_drain_audio_output_after_end"](session)
                 self.assertEqual(clock.now, 0.0)
-                self.assertEqual(len(session.scripts), 1)
-                self.assertIn("el.pause()", session.scripts[0])
-                self.assertIn("pauseVideo()", session.scripts[0])
+                self.assertEqual(session.scripts, [])
+                self.assertNotIn("el.pause()", source)
+                self.assertNotIn("pauseVideo()", source)
                 self.assertNotIn("AUDIO_OUTPUT_DRAIN_SECONDS", source)
 
     def test_linux_drain_uses_playback_and_parec_capture_latency(self):
