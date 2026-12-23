@@ -72,6 +72,7 @@ from auto_record_suno import (
     ensure_geckodriver,           # noqa: F401 (used indirectly via GeckoSession)
     resolve_firefox_launch_plan,
     clear_firefox_cache,
+    cleanup_autorecord_firefox_profiles,
     GeckoSession,
     FirefoxAudioIsolator,
     ensure_parec,
@@ -574,6 +575,8 @@ def main() -> int:
         print("Кэш профиля/бинарника Firefox очищен.")
         return 0
 
+    cleanup_autorecord_firefox_profiles()
+
     container = get_container(args.container)
     is_video = container is not None and container.kind == "video"
     if is_video and args.headless:
@@ -677,6 +680,7 @@ def main() -> int:
         print("\nОстановлено пользователем (Ctrl+C).")
     finally:
         session.quit()
+        cleanup_autorecord_firefox_profiles()
         if keepalive_proc is not None:
             keepalive_proc.stop()
         audio_isolator.stop()

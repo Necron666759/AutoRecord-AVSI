@@ -126,59 +126,70 @@ FIREFOX_BINARY_CACHE_FILE = Path.home() / ".cache" / "auto_record_suno" / "firef
 # Автоочистка профилей, оставшихся от AutoRecord-AVSI
 # --------------------------------------------------------------------------
 
+def _autorecord_pid_is_alive(pid: int) -> bool:
+    """Проверяет, существует ли процесс-владелец временного профиля."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        # На Windows некоторые версии возвращают WinError 87 для
+        # недействительного PID; в остальных неоднозначных случаях безопаснее
+        # не удалять каталог.
+        return platform.system() == "Windows"
+    return True
+
+
 def cleanup_autorecord_firefox_profiles() -> None:
-    """Удаляет только регистрации и временные каталоги профилей AutoRecord.
+    """Удаляет только старые одноразовые копии AutoRecord.
 
-    Пользовательские профили Firefox и постоянный кэш firefox_profile
-    сохраняются. Перед изменением profiles.ini создаётся резервная копия.
+    Постоянный кэш профиля и пользовательские профили Firefox не затрагиваются.
+    Новые временные каталоги содержат PID-файл владельца: пока процесс жив,
+    каталог не удаляется. Старые каталоги без такого файла (созданные
+    предыдущими версиями) удаляются только после 24 часов и при отсутствии
+    стандартных Firefox lock-файлов.
+
+    Временные профили запускаются через geckodriver с явным -profile и не
+    требуют регистрации в profiles.ini. Поэтому функция намеренно не
+    переписывает profiles.ini и не меняет список пользовательских профилей.
     """
-    if platform.system() == "Windows":
-        firefox_root = Path(os.environ.get("APPDATA", str(Path.home()))) / "Mozilla" / "Firefox"
-    else:
-        firefox_root = Path.home() / ".mozilla" / "firefox"
-    ini_path = firefox_root / "profiles.ini"
-
-    if ini_path.is_file():
-        parser = configparser.RawConfigParser()
-        try:
-            parser.read(ini_path, encoding="utf-8")
-            changed = False
-            for section in list(parser.sections()):
-                if not section.startswith("Profile"):
-                    continue
-                raw_path = parser.get(section, "Path", fallback="")
-                if not raw_path:
-                    continue
-                profile_path = Path(raw_path)
-                if not profile_path.is_absolute():
-                    profile_path = firefox_root / profile_path
-                resolved = str(profile_path.resolve()).lower()
-                cache_path = str(FIREFOX_PROFILE_CACHE_DIR.resolve()).lower()
-                if resolved == cache_path or "auto_record_suno_profile_" in resolved:
-                    parser.remove_section(section)
-                    changed = True
-            if changed:
-                shutil.copy2(ini_path, ini_path.with_suffix(".ini.autorecord-backup"))
-                with ini_path.open("w", encoding="utf-8") as stream:
-                    parser.write(stream)
-                print(f"Удалены старые регистрации профилей AutoRecord из {ini_path}.")
-        except (OSError, configparser.Error) as exc:
-            print(f"WARNING: не удалось очистить profiles.ini Firefox: {exc}", file=sys.stderr)
-
-    # Удаляем только явно заброшенные одноразовые копии: не моложе 24 часов
-    # и без lock-файлов. Это защищает параллельно работающий экземпляр программы.
     cutoff = time.time() - 24 * 60 * 60
-    for stale_dir in Path(tempfile.gettempdir()).glob("auto_record_suno_profile_*"):
+    temp_root = Path(tempfile.gettempdir())
+    for stale_dir in temp_root.glob("auto_record_suno_profile_*"):
         try:
-            if stale_dir.stat().st_mtime > cutoff:
+            if not stale_dir.is_dir() or stale_dir.is_symlink():
                 continue
+            owner_file = stale_dir / ".autorecord-owner"
+            try:
+                age_reference = owner_file.stat().st_mtime if owner_file.is_file() else stale_dir.stat().st_mtime
+            except OSError:
+                continue
+            if age_reference > cutoff:
+                continue
+
+            if owner_file.is_file():
+                try:
+                    owner_pid = int(owner_file.read_text(encoding="ascii").strip())
+                except (OSError, ValueError):
+                    # Неизвестный владелец — безопаснее оставить каталог.
+                    continue
+                if _autorecord_pid_is_alive(owner_pid):
+                    continue
+
             profile_dir = stale_dir / "profile"
-            if any((profile_dir / lock_name).exists()
-                   for lock_name in ("lock", ".parentlock", "parent.lock")):
+            if any((profile_dir / name).exists()
+                   for name in ("lock", ".parentlock", "parent.lock")):
                 continue
-            shutil.rmtree(stale_dir, ignore_errors=True)
-        except OSError:
+            shutil.rmtree(stale_dir)
+            print(f"Удалён старый временный профиль Firefox: {stale_dir}")
+        except FileNotFoundError:
             continue
+        except OSError as exc:
+            print(f"WARNING: не удалось удалить временный профиль {stale_dir}: {exc}", file=sys.stderr)
 
 
 # --------------------------------------------------------------------------
@@ -1550,9 +1561,14 @@ def make_profile_copy(source_profile: str) -> str:
     что именно копируется.
     """
     tmp_dir = Path(tempfile.mkdtemp(prefix="auto_record_suno_profile_"))
-    dest = tmp_dir / "profile"
-    _copy_firefox_profile_into(source_profile, dest)
-    return str(dest)
+    try:
+        (tmp_dir / ".autorecord-owner").write_text(str(os.getpid()), encoding="ascii")
+        dest = tmp_dir / "profile"
+        _copy_firefox_profile_into(source_profile, dest)
+        return str(dest)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
 
 
 # --------------------------------------------------------------------------
