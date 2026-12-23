@@ -224,21 +224,21 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
     def test_linux_drain_uses_playback_and_parec_capture_latency(self):
         path = ROOT / "auto_record_youtube.py"
         _, helpers, _ = load_helpers(path)
-        sinks = "Sink #7\\n    Name: auto_record_suno_capture_123\\n"
+        sinks = "Sink #7\n    Name: auto_record_suno_capture_123\n"
         sink_inputs = (
-            "Sink Input #42\\n    Sink: 7\\n"
-            "    Latency: 125000 usec, configured 200000 usec\\n"
-            "Sink Input #43\\n    Sink: 2\\n"
-            "    Latency: 900000 usec, configured 900000 usec\\n"
+            "Sink Input #42\n    Sink: 7\n"
+            "    Latency: 125000 usec, configured 200000 usec\n"
+            "Sink Input #43\n    Sink: 2\n"
+            "    Latency: 900000 usec, configured 900000 usec\n"
         )
-        sources = "Source #4\\n    Name: auto_record_suno_capture_123.monitor\\n"
+        sources = "Source #4\n    Name: auto_record_suno_capture_123.monitor\n"
         source_outputs = (
-            "Source Output #10\\n    Source: 4\\n"
-            "    Buffer Latency: 400000 usec\\n"
-            "    Source Latency: 10000 usec\\n"
-            "Source Output #11\\n    Source: 2\\n"
-            "    Buffer Latency: 900000 usec\\n"
-            "    Source Latency: 10000 usec\\n"
+            "Source Output #10\n    Source: 4\n"
+            "    Buffer Latency: 400000 usec\n"
+            "    Source Latency: 10000 usec\n"
+            "Source Output #11\n    Source: 2\n"
+            "    Buffer Latency: 900000 usec\n"
+            "    Source Latency: 10000 usec\n"
         )
         parse = helpers["_parse_pulse_monitor_latency"]
         self.assertAlmostEqual(
