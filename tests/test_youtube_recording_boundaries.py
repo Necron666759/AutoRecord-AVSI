@@ -227,7 +227,8 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
         sinks = "Sink #7\n    Name: auto_record_suno_capture_123\n"
         sink_inputs = (
             "Sink Input #42\n    Sink: 7\n"
-            "    Latency: 125000 usec, configured 200000 usec\n"
+            "    Buffer Latency: 125000 usec\n"
+            "    Sink Latency: 20000 usec\n"
             "Sink Input #43\n    Sink: 2\n"
             "    Latency: 900000 usec, configured 900000 usec\n"
         )
