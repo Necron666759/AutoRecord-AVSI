@@ -375,7 +375,10 @@ def _pulse_monitor_latency_seconds(monitor_source):
 
 
 def _drain_audio_output_after_end(session, monitor_source):
-    """Pause the ended player and wait for the monitor source's measured queued-audio latency."""
+    """Pause the ended player and wait for its measured queued-audio latency."""
+    # Measure before pausing: pausing the player may reset the stream's live
+    # latency, while the already-queued PCM still needs to reach parec.
+    latency = _pulse_monitor_latency_seconds(monitor_source)
     try:
         session.execute_script("""
             const el = document.querySelector('video');
@@ -390,7 +393,6 @@ def _drain_audio_output_after_end(session, monitor_source):
         # not prevent the capture processes from being finalized.
         pass
 
-    latency = _pulse_monitor_latency_seconds(monitor_source)
     if latency is None:
         print(
             "WARNING: не удалось получить фактическую задержку PulseAudio; "
