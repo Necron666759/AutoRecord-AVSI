@@ -309,33 +309,49 @@ def _is_new_video(info, previous_identity):
     return identity != previous_identity
 
 
-def _parse_pulse_monitor_latency(monitor_source, sinks_output, sink_inputs_output):
-    """Parse pactl output and return queued latency for sink inputs on our isolated sink."""
+def _parse_pulse_monitor_latency(
+    monitor_source, sinks_output, sink_inputs_output,
+    sources_output, source_outputs_output,
+):
+    """Parse measured playback and capture-buffer latency for the isolated Firefox sink."""
     suffix = ".monitor"
     if not monitor_source or not monitor_source.endswith(suffix):
         return None
     sink_name = monitor_source[:-len(suffix)]
-    sink_index = None
-    for block in sinks_output.split("\nSink #"):
-        lines = block.splitlines()
-        header = lines[0].strip() if lines else ""
-        if header.startswith("Sink #"):
-            header = header.partition("#")[2].strip()
-        header = header.split()[0] if header else ""
-        candidate_index = int(header) if header.isdigit() else None
-        name = None
-        for line in lines:
-            stripped = line.strip()
-            if stripped.startswith("Name:"):
-                name = stripped.partition(":")[2].strip()
-                break
-        if name == sink_name:
-            sink_index = candidate_index
-            break
-    if sink_index is None:
+
+    def find_index(output, header_prefix, name_prefix, target_name):
+        for block in output.split("\n" + header_prefix):
+            lines = block.splitlines()
+            header = lines[0].strip() if lines else ""
+            if header.startswith(header_prefix):
+                header = header.partition("#")[2].strip()
+            header = header.split()[0] if header else ""
+            index = int(header) if header.isdigit() else None
+            name = None
+            for line in lines:
+                stripped = line.strip()
+                if stripped.startswith(name_prefix):
+                    name = stripped.partition(":")[2].strip()
+                    break
+            if name == target_name:
+                return index
         return None
 
-    latencies = []
+    def latency_usec(line, prefix):
+        value = line.partition(":")[2].strip().split()
+        if len(value) < 2 or not value[1].lower().startswith("usec"):
+            return None
+        try:
+            return max(0.0, float(value[0]) / 1_000_000.0)
+        except ValueError:
+            return None
+
+    sink_index = find_index(sinks_output, "Sink #", "Name:", sink_name)
+    source_index = find_index(sources_output, "Source #", "Name:", monitor_source)
+    if sink_index is None or source_index is None:
+        return None
+
+    playback_latencies = []
     for block in sink_inputs_output.split("\nSink Input #"):
         target_sink = None
         latency = None
@@ -347,38 +363,58 @@ def _parse_pulse_monitor_latency(monitor_source, sinks_output, sink_inputs_outpu
                 except ValueError:
                     target_sink = None
             elif stripped.startswith("Latency:"):
-                value = stripped.partition(":")[2].strip().split()
-                if len(value) >= 2 and value[1].lower().startswith("usec"):
-                    try:
-                        latency = max(0.0, float(value[0]) / 1_000_000.0)
-                    except ValueError:
-                        latency = None
+                latency = latency_usec(stripped, "Latency:")
         if target_sink == sink_index and latency is not None:
-            latencies.append(latency)
-    return max(latencies) if latencies else 0.0
+            playback_latencies.append(latency)
+
+    capture_latencies = []
+    for block in source_outputs_output.split("\nSource Output #"):
+        target_source = None
+        buffer_latency = None
+        source_latency = None
+        for line in block.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("Source:"):
+                try:
+                    target_source = int(stripped.partition(":")[2].strip())
+                except ValueError:
+                    target_source = None
+            elif stripped.startswith("Buffer Latency:"):
+                buffer_latency = latency_usec(stripped, "Buffer Latency:")
+            elif stripped.startswith("Source Latency:"):
+                source_latency = latency_usec(stripped, "Source Latency:")
+        if target_source == source_index:
+            capture_latencies.append((buffer_latency or 0.0) + (source_latency or 0.0))
+
+    # Source-output buffer latency is the backlog waiting to be read by parec;
+    # source latency is the monitor's own timing contribution. Sink-input
+    # latency covers Firefox samples still queued on the isolated sink.
+    return max(
+        max(playback_latencies, default=0.0),
+        max(capture_latencies, default=0.0),
+    )
 
 
 def _pulse_monitor_latency_seconds(monitor_source):
-    """Query the measured latency of Firefox sink-inputs on the isolated PulseAudio sink."""
+    """Query live Firefox playback and parec capture latency from PulseAudio."""
     try:
-        sinks_result = subprocess.run(
-            ["pactl", "list", "sinks"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=3,
-        )
-        inputs_result = subprocess.run(
-            ["pactl", "list", "sink-inputs"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=3,
-        )
+        outputs = {}
+        for kind in ("sinks", "sink-inputs", "sources", "source-outputs"):
+            outputs[kind] = subprocess.run(
+                ["pactl", "list", kind],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=2,
+            ).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     return _parse_pulse_monitor_latency(
-        monitor_source, sinks_result.stdout, inputs_result.stdout
+        monitor_source,
+        outputs["sinks"],
+        outputs["sink-inputs"],
+        outputs["sources"],
+        outputs["source-outputs"],
     )
 
 
