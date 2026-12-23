@@ -423,23 +423,12 @@ def _pulse_monitor_latency_seconds(monitor_source):
 
 
 def _drain_audio_output_after_end(session, monitor_source):
-    """Pause the ended player and wait for its measured queued-audio latency."""
-    # Measure before pausing: pausing the player may reset the stream's live
-    # latency, while the already-queued PCM still needs to reach parec.
+    """Wait for measured queued-audio latency without touching the ended player."""
+    # The browser has already emitted the authoritative ended event. Do not
+    # call pause()/pauseVideo() here: changing player state at this boundary
+    # can flush or truncate audio that is still queued for the capture stream.
+    # Let the PulseAudio monitor/capture latency elapse before stopping parec.
     latency = _pulse_monitor_latency_seconds(monitor_source)
-    try:
-        session.execute_script("""
-            const el = document.querySelector('video');
-            if (el) el.pause();
-            const player = document.querySelector('ytd-player');
-            if (player && player.player_ && typeof player.player_.pauseVideo === 'function') {
-                player.player_.pauseVideo();
-            }
-        """)
-    except Exception:
-        # The ended event is authoritative; a transient WebDriver error must
-        # not prevent the capture processes from being finalized.
-        pass
 
     if latency is None:
         print(
