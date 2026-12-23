@@ -31,5 +31,8 @@ jobs:
       - name: Compile all Python files
         run: python -m compileall -q .
 
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -v
+
       - name: Verify platform entry points exist
         run: python -c "from pathlib import Path; required = ['auto_record_suno.py', 'auto_record_youtube.py', 'WinPort/auto_record_suno.py', 'WinPort/auto_record_youtube.py']; missing = [p for p in required if not Path(p).is_file()]; print('Missing files:', missing) if missing else print('All entry points found'); raise SystemExit(bool(missing))"
