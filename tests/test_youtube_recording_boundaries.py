@@ -205,20 +205,83 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                     "video_changed",
                 )
 
-    def test_audio_tail_drain_pauses_player_and_waits_for_output_buffer(self):
+    def test_audio_tail_boundary_pauses_player_without_fixed_delay(self):
         for path in YOUTUBE_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
-                _, helpers, clock = load_helpers(path)
+                source, helpers, clock = load_helpers(path)
                 session = FakeSession([])
                 if path.name == "auto_record_youtube.py":
                     helpers["_pulse_sink_latency_seconds"] = lambda _source: None
                     helpers["_drain_audio_output_after_end"](session, "unavailable.monitor")
                 else:
                     helpers["_drain_audio_output_after_end"](session)
-                self.assertEqual(clock.now, 2.5)
+                self.assertEqual(clock.now, 0.0)
                 self.assertEqual(len(session.scripts), 1)
                 self.assertIn("el.pause()", session.scripts[0])
                 self.assertIn("pauseVideo()", session.scripts[0])
+                self.assertNotIn("AUDIO_OUTPUT_DRAIN_SECONDS", source)
+
+    def test_linux_drain_uses_measured_pulse_sink_latency(self):
+        path = ROOT / "auto_record_youtube.py"
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+        nodes = [
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_pulse_sink_latency_seconds"
+        ]
+        namespace = {"subprocess": __import__("subprocess")}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), namespace)
+        subprocess_module = namespace["subprocess"]
+        original_run = subprocess_module.run
+
+        class Result:
+            stdout = (
+                "Sink #0\\n    Name: alsa_output.test\\n"
+                "    Latency: 125000 usec, configured 200000 usec\\n"
+            )
+
+        try:
+            subprocess_module.run = lambda *args, **kwargs: Result()
+            self.assertAlmostEqual(
+                namespace["_pulse_sink_latency_seconds"]("alsa_output.test.monitor"),
+                0.125,
+            )
+            self.assertIsNone(
+                namespace["_pulse_sink_latency_seconds"]("unrelated.monitor")
+            )
+        finally:
+            subprocess_module.run = original_run
+
+    def test_linux_parec_shutdown_requests_sigint_before_waiting(self):
+        path = ROOT / "auto_record_youtube.py"
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+        nodes = [
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_stop_parec_capture"
+        ]
+
+        class FakeProc:
+            def __init__(self):
+                self.sent = []
+                self.waited = []
+            def poll(self):
+                return None
+            def send_signal(self, value):
+                self.sent.append(value)
+            def wait(self, timeout=None):
+                self.waited.append(timeout)
+
+        import signal
+        proc = FakeProc()
+        namespace = {
+            "signal": signal,
+            "subprocess": __import__("subprocess"),
+        }
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), namespace)
+        namespace["_stop_parec_capture"](proc)
+        self.assertEqual(proc.sent, [signal.SIGINT])
+        self.assertEqual(proc.waited, [10])
 
     def test_timeout_uses_remaining_duration_without_ten_second_extension(self):
         for path in YOUTUBE_SCRIPTS:
