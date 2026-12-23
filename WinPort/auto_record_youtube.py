@@ -306,20 +306,11 @@ def _is_new_video(info, previous_identity):
 
 
 def _drain_audio_output_after_end(session):
-    """Pause the ended player; WASAPI capture.stop() performs stream shutdown."""
-    try:
-        session.execute_script("""
-            const el = document.querySelector('video');
-            if (el) el.pause();
-            const player = document.querySelector('ytd-player');
-            if (player && player.player_ && typeof player.player_.pauseVideo === 'function') {
-                player.player_.pauseVideo();
-            }
-        """)
-    except Exception:
-        # The ended event is authoritative; a transient WebDriver error must
-        # not prevent the capture processes from being finalized.
-        pass
+    """Leave the naturally ended player untouched; WASAPI capture.stop() shuts down capture."""
+    # The ended event already marks the playback boundary. Do not issue a
+    # second pause command before WASAPI capture is stopped; this can disturb
+    # the final audio buffers still being delivered by the browser.
+    return
 
 
 def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
