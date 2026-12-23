@@ -1,0 +1,173 @@
+import ast
+import sys
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+YOUTUBE_SCRIPTS = (
+    ROOT / "auto_record_youtube.py",
+    ROOT / "AppDir/usr/bin/auto_record_youtube.py",
+    ROOT / "WinPort/auto_record_youtube.py",
+)
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class FakeSession:
+    def __init__(self, snapshots):
+        self.snapshots = iter(snapshots)
+        self.last_snapshot = None
+
+    def execute_script(self, _script):
+        try:
+            self.last_snapshot = next(self.snapshots)
+        except StopIteration:
+            pass
+        return self.last_snapshot
+
+
+def load_helpers(path):
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    wanted = {
+        "_video_identity",
+        "_is_new_video",
+        "_wait_for_video_title",
+        "wait_for_video_end",
+    }
+    functions = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in wanted
+    ]
+    if {node.name for node in functions} != wanted:
+        raise AssertionError(f"Missing recording-boundary helpers in {path}")
+    module = ast.Module(body=functions, type_ignores=[])
+    clock = FakeClock()
+    namespace = {
+        "time": clock,
+        "sys": sys,
+        "GeckoSession": object,
+        "_ELEMENT_GEOMETRY_SCRIPT": "metadata-script",
+    }
+    exec(compile(module, str(path), "exec"), namespace)
+    return source, namespace, clock
+
+
+class YouTubeRecordingBoundaryTests(unittest.TestCase):
+    def test_all_platforms_stop_when_the_video_id_changes(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                session = FakeSession([
+                    {
+                        "videoId": "first",
+                        "src": "https://media/first",
+                        "currentTime": 198.0,
+                        "duration": 200.0,
+                        "ended": False,
+                    },
+                    {
+                        "videoId": "second",
+                        "src": "https://media/second",
+                        "currentTime": 0.1,
+                        "duration": 180.0,
+                        "ended": False,
+                    },
+                ])
+                result = helpers["wait_for_video_end"](
+                    session, 200.0, video_id="first",
+                    expected_src="https://media/first",
+                )
+                self.assertEqual(result, "video_changed")
+
+    def test_all_platforms_stop_on_ended(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                session = FakeSession([{
+                    "videoId": "first",
+                    "src": "https://media/first",
+                    "currentTime": 200.0,
+                    "duration": 200.0,
+                    "ended": True,
+                }])
+                self.assertEqual(
+                    helpers["wait_for_video_end"](session, 200.0, video_id="first"),
+                    "ended",
+                )
+
+    def test_src_change_is_fallback_when_video_id_is_unavailable(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                session = FakeSession([
+                    {"videoId": "", "src": "old-source", "currentTime": 4, "duration": 30},
+                    {"videoId": "", "src": "new-source", "currentTime": 0, "duration": 20},
+                ])
+                self.assertEqual(
+                    helpers["wait_for_video_end"](
+                        session, 30, expected_src="old-source",
+                    ),
+                    "video_changed",
+                )
+
+    def test_timeout_uses_remaining_duration_without_ten_second_extension(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, clock = load_helpers(path)
+                state = {
+                    "videoId": "same",
+                    "src": "same-source",
+                    "currentTime": 10.0,
+                    "duration": 11.0,
+                    "ended": False,
+                }
+                session = FakeSession([state])
+                self.assertEqual(
+                    helpers["wait_for_video_end"](session, 11.0, video_id="same"),
+                    "timeout",
+                )
+                self.assertLessEqual(clock.now, 3.0)
+
+    def test_same_video_is_not_accepted_as_the_next_recording(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                is_new = helpers["_is_new_video"]
+                self.assertFalse(is_new({"videoId": "same"}, "same"))
+                self.assertTrue(is_new({"videoId": "next"}, "same"))
+                self.assertTrue(is_new({"videoId": "next"}, None))
+
+    def test_title_wait_does_not_adopt_metadata_from_a_new_video(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                session = FakeSession([{
+                    "videoId": "next",
+                    "src": "new-source",
+                    "title": "Title of the next video",
+                }])
+                info = {
+                    "videoId": "first",
+                    "src": "old-source",
+                    "title": "",
+                }
+                title = helpers["_wait_for_video_title"](
+                    session, info, timeout=1.0, poll_interval=0.1,
+                )
+                self.assertEqual(title, "")
+                self.assertEqual(info["videoId"], "first")
+
+
+if __name__ == "__main__":
+    unittest.main()
