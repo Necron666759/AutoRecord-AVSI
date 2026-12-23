@@ -12,7 +12,7 @@ on:
         default: "main"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   appimage:
@@ -101,3 +101,44 @@ jobs:
             release-dist/SHA256SUMS-windows.txt
           if-no-files-found: error
           retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-22.04
+    needs: [appimage, windows]
+    if: github.event_name == 'push' && github.ref == 'refs/tags/v1.1.0'
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v6
+        with:
+          path: release-dist
+          merge-multiple: true
+
+      - name: Verify release assets
+        working-directory: release-dist
+        run: |
+          test -s AVSI-x86_64-1.1.0.AppImage
+          test -s AVSI-x86_64-Portable-1.1.0.exe
+          test -s AVSI-x86_64-Setup-1.1.0.exe
+          test -s SHA256SUMS-linux.txt
+          test -s SHA256SUMS-windows.txt
+          ls -lh
+
+      - name: Create GitHub Release and upload packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release-dist/* \
+            --title "Auto Record — Audio/Video Stream Interceptor 1.1.0" \
+            --latest \
+            --notes "## Auto Record — Audio/Video Stream Interceptor 1.1.0
+
+          Reproducible release packages built from the `v1.1.0` tag.
+
+          ### Downloads
+          - `AVSI-x86_64-1.1.0.AppImage` — Linux x86_64
+          - `AVSI-x86_64-Portable-1.1.0.exe` — Windows x86_64 portable
+          - `AVSI-x86_64-Setup-1.1.0.exe` — Windows x86_64 installer
+
+          SHA-256 checksum files for Linux and Windows packages are attached.
+          MSI is not included."
