@@ -240,12 +240,12 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
 
         def fake_run(args, **kwargs):
             if args[-1] == "sinks":
-                return Result("Sink #7\\n    Name: auto_record_suno_capture_123\\n")
+                return Result("Sink #7\n    Name: auto_record_suno_capture_123\n")
             return Result(
-                "Sink Input #42\\n    Sink: 7\\n"
-                "    Latency: 125000 usec, configured 200000 usec\\n"
-                "Sink Input #43\\n    Sink: 2\\n"
-                "    Latency: 900000 usec, configured 900000 usec\\n"
+                "Sink Input #42\n    Sink: 7\n"
+                "    Latency: 125000 usec, configured 200000 usec\n"
+                "Sink Input #43\n    Sink: 2\n"
+                "    Latency: 900000 usec, configured 900000 usec\n"
             )
 
         try:
