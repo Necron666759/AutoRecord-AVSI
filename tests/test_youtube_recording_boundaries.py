@@ -356,7 +356,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                         wav_file.setnchannels(1)
                         wav_file.setsampwidth(3)
                         wav_file.setframerate(96000)
-                        wav_file.writeframes(b"\\x00\\x00\\x00" * 960)
+                        wav_file.writeframes(bytes(3 * 960))
                     self.assertEqual(helpers["_wav_audio_frame_count"](empty), 960)
                     self.assertAlmostEqual(helpers["_wav_audio_duration"](empty), 0.01)
 
