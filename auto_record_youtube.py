@@ -250,7 +250,7 @@ const titleCandidates = [
     details.videoId === videoId ? details.title : ''
 ];
 // The active watch renderer is a useful fallback when the player API omits
-// its title. Never use document.title: it can remain stale across SPA changes.
+// its title. Avoid the page-level title property because it can remain stale across SPA changes.
 const watchTitle = document.querySelector(
     'ytd-watch-metadata h1 yt-formatted-string, ' +
     'h1.ytd-watch-metadata yt-formatted-string, ' +
