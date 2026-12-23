@@ -27,8 +27,10 @@ class FakeSession:
     def __init__(self, snapshots):
         self.snapshots = iter(snapshots)
         self.last_snapshot = None
+        self.scripts = []
 
-    def execute_script(self, _script):
+    def execute_script(self, script):
+        self.scripts.append(script)
         try:
             self.last_snapshot = next(self.snapshots)
         except StopIteration:
@@ -44,6 +46,7 @@ def load_helpers(path):
         "_is_new_video",
         "_wait_for_video_title",
         "wait_for_video_end",
+        "_drain_audio_output_after_end",
     }
     functions = [
         node for node in tree.body
@@ -58,6 +61,7 @@ def load_helpers(path):
         "sys": sys,
         "GeckoSession": object,
         "_ELEMENT_GEOMETRY_SCRIPT": "metadata-script",
+        "AUDIO_OUTPUT_DRAIN_SECONDS": 2.5,
     }
     exec(compile(module, str(path), "exec"), namespace)
     return source, namespace, clock
@@ -163,6 +167,51 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                         ),
                         "video_changed",
                     )
+
+    def test_stale_video_id_with_new_source_is_detected_only_at_playback_start(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                is_new = helpers["_is_new_video"]
+                previous = "stale-id::old-source"
+                self.assertTrue(is_new({
+                    "videoId": "stale-id", "src": "new-source", "currentTime": 0.2,
+                }, previous))
+                self.assertFalse(is_new({
+                    "videoId": "stale-id", "src": "refreshed-source", "currentTime": 42.0,
+                }, previous))
+
+    def test_wait_for_video_end_detects_source_transition_with_stale_id(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                session = FakeSession([
+                    {
+                        "videoId": "stale-id", "src": "old-source",
+                        "currentTime": 198.0, "duration": 200.0, "ended": False,
+                    },
+                    {
+                        "videoId": "stale-id", "src": "new-source",
+                        "currentTime": 0.1, "duration": 180.0, "ended": False,
+                    },
+                ])
+                self.assertEqual(
+                    helpers["wait_for_video_end"](
+                        session, 200.0, video_id="stale-id", expected_src="old-source",
+                    ),
+                    "video_changed",
+                )
+
+    def test_audio_tail_drain_pauses_player_and_waits_for_output_buffer(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, clock = load_helpers(path)
+                session = FakeSession([])
+                helpers["_drain_audio_output_after_end"](session)
+                self.assertEqual(clock.now, 2.5)
+                self.assertEqual(len(session.scripts), 1)
+                self.assertIn("el.pause()", session.scripts[0])
+                self.assertIn("pauseVideo()", session.scripts[0])
 
     def test_timeout_uses_remaining_duration_without_ten_second_extension(self):
         for path in YOUTUBE_SCRIPTS:
