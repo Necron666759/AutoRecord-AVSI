@@ -106,6 +106,37 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                     "ended",
                 )
 
+    def test_all_platforms_keep_ended_event_when_spa_already_changed_video_id(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, _ = load_helpers(path)
+                session = FakeSession([{
+                    "videoId": "second",
+                    "endedVideoId": "first",
+                    "src": "https://media/second",
+                    "currentTime": 0.1,
+                    "duration": 180.0,
+                    "ended": False,
+                }])
+                self.assertEqual(
+                    helpers["wait_for_video_end"](
+                        session, 200.0, video_id="first",
+                        expected_src="https://media/first",
+                    ),
+                    "ended",
+                )
+
+    def test_all_platforms_prefer_live_player_metadata_over_stale_page_url(self):
+        for path in YOUTUBE_SCRIPTS:
+            with self.subTest(path=path.relative_to(ROOT)):
+                source = path.read_text(encoding="utf-8")
+                self.assertIn(
+                    "const videoId = playerData.video_id || details.videoId || urlVideoId || '';",
+                    source,
+                )
+                self.assertIn("player.player_.getPlayerResponse()", source)
+                self.assertIn("window.__autorecordEndedVideoId", source)
+
     def test_src_change_is_fallback_when_video_id_is_unavailable_or_transient(self):
         for path in YOUTUBE_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):

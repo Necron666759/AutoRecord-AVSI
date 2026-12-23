@@ -212,19 +212,25 @@ const rect = el.getBoundingClientRect();
 
 // YouTube is a single-page app: document.title can remain just "YouTube"
 // after navigation. Prefer metadata belonging to the active player.
-let playerResponse = window.ytInitialPlayerResponse || null;
+// Prefer data from the live player instance. ytInitialPlayerResponse can
+// remain stale while YouTube's SPA is switching to the next video.
+let playerResponse = null;
+let playerData = {};
 try {
     const player = document.querySelector('ytd-player');
-    if (!playerResponse && player && player.player_) {
-        playerResponse = player.player_.getPlayerResponse();
+    if (player && player.player_) {
+        playerData = player.player_.getVideoData() || {};
+        playerResponse = player.player_.getPlayerResponse() || null;
     }
 } catch (_) {}
+playerResponse = playerResponse || window.ytInitialPlayerResponse || null;
 const details = (playerResponse && playerResponse.videoDetails) || {};
 const cleanTitle = value => (value || '').replace(/\\s*-\\s*YouTube\\s*$/, '').trim();
 const isGenericTitle = value => !value || /^(youtube|home|)$/.test(value.toLowerCase());
 let title = '';
 for (const candidate of [
     details.title,
+    playerData.title,
     document.querySelector('meta[property="og:title"]')?.content,
     document.title
 ]) {
@@ -232,7 +238,7 @@ for (const candidate of [
     if (!isGenericTitle(cleaned)) { title = cleaned; break; }
 }
 const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
-const videoId = urlVideoId || details.videoId || '';
+const videoId = playerData.video_id || details.videoId || urlVideoId || '';
 const playerDuration = Number(details.lengthSeconds);
 const duration = Number.isFinite(playerDuration) && playerDuration > 0
     ? playerDuration : (Number.isFinite(el.duration) ? el.duration : -1);
@@ -366,15 +372,29 @@ def wait_for_video_end(
     const el = document.querySelector('video');
     if (!el) return null;
     let playerData = {};
+    let playerResponse = null;
     try {
         const player = document.querySelector('ytd-player');
-        if (player && player.player_) playerData = player.player_.getVideoData() || {};
+        if (player && player.player_) {
+            playerData = player.player_.getVideoData() || {};
+            playerResponse = player.player_.getPlayerResponse() || null;
+        }
     } catch (_) {}
-    const details = (window.ytInitialPlayerResponse || {}).videoDetails || {};
+    playerResponse = playerResponse || window.ytInitialPlayerResponse || null;
+    const details = (playerResponse && playerResponse.videoDetails) || {};
     const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
-    const videoId = urlVideoId || playerData.video_id || details.videoId || '';
+    const videoId = playerData.video_id || details.videoId || urlVideoId || '';
+    // Capture the ended event before YouTube resets/reuses the video element
+    // during an SPA transition to the next item.
+    if (el.__autorecordEndedListenerVideoId !== videoId) {
+        el.__autorecordEndedListenerVideoId = videoId;
+        el.addEventListener('ended', () => {
+            window.__autorecordEndedVideoId = videoId;
+        }, { once: true });
+    }
     return {
         videoId: videoId,
+        endedVideoId: window.__autorecordEndedVideoId || '',
         src: el.currentSrc || el.src || '',
         ended: !!el.ended,
         currentTime: Number(el.currentTime) || 0,
@@ -398,13 +418,16 @@ def wait_for_video_end(
 
     while True:
         state_id = (state.get("videoId") or "").strip()
+        ended_video_id = (state.get("endedVideoId") or "").strip()
+        # The ended event can fire immediately before YouTube changes the
+        # active player ID; honor that event even if the SPA has already moved on.
+        if (video_id and ended_video_id == video_id) or state.get("ended"):
+            return "ended"
         if video_id and state_id and state_id != video_id:
             return "video_changed"
         state_src = (state.get("src") or "").strip()
         if expected_src and state_src and state_src != expected_src and (not video_id or not state_id):
             return "video_changed"
-        if state.get("ended"):
-            return "ended"
         if time.monotonic() >= deadline:
             break
         time.sleep(poll_interval)
