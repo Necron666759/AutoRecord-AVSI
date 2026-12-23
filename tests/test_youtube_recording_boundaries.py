@@ -106,20 +106,32 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                     "ended",
                 )
 
-    def test_src_change_is_fallback_when_video_id_is_unavailable(self):
+    def test_src_change_is_fallback_when_video_id_is_unavailable_or_transient(self):
         for path in YOUTUBE_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
                 _, helpers, _ = load_helpers(path)
-                session = FakeSession([
-                    {"videoId": "", "src": "old-source", "currentTime": 4, "duration": 30},
-                    {"videoId": "", "src": "new-source", "currentTime": 0, "duration": 20},
-                ])
-                self.assertEqual(
-                    helpers["wait_for_video_end"](
-                        session, 30, expected_src="old-source",
-                    ),
-                    "video_changed",
-                )
+                for expected_id, next_id in (("", ""), ("first", "")):
+                    session = FakeSession([
+                        {
+                            "videoId": expected_id,
+                            "src": "old-source",
+                            "currentTime": 4,
+                            "duration": 30,
+                        },
+                        {
+                            "videoId": next_id,
+                            "src": "new-source",
+                            "currentTime": 0,
+                            "duration": 20,
+                        },
+                    ])
+                    self.assertEqual(
+                        helpers["wait_for_video_end"](
+                            session, 30, video_id=expected_id or None,
+                            expected_src="old-source",
+                        ),
+                        "video_changed",
+                    )
 
     def test_timeout_uses_remaining_duration_without_ten_second_extension(self):
         for path in YOUTUBE_SCRIPTS:
