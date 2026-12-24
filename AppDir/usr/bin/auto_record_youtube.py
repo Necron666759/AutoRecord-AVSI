@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import shutil
 import signal
@@ -875,76 +876,141 @@ def _watch_parec_stdout_readable(parec_stdout, started_ns, timeout=10.0, poll_in
 
 def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: list,
                            block_bytes: int = _AUDIO_RELAY_BLOCK_BYTES) -> None:
-    """Relay PCM while recording block cadence and FFmpeg pipe-write timings."""
+    """Relay PCM without waiting for a full block in Python's buffered pipe reader."""
     started_ns = time.monotonic_ns()
     previous_read_started_ns = previous_read_completed_ns = None
     total_frames = total_bytes = blocks = zero_blocks = nonzero_blocks = 0
     zero_block_streak = max_zero_block_streak = 0
     first_pcm_ns = first_nonzero_ns = first_write_ns = None
+    first_stdout_ns = None
     max_read_ns = max_write_ns = max_interval_ns = max_gap_ns = 0
     read_error = None
+    pending = bytearray()
+    pending_started_ns = None
+    first_read = True
     try:
-        first_read = True
+        try:
+            stdout_fd = parec_stdout.fileno()
+        except (AttributeError, OSError, ValueError):
+            stdout_fd = None
+
         while True:
             read_started_ns = time.monotonic_ns()
+            if not pending:
+                pending_started_ns = read_started_ns
             if first_read:
-                _audio_timing_event("parec_stdout_first_read_started", elapsed_ns=read_started_ns-started_ns)
+                _audio_timing_event(
+                    "parec_stdout_first_read_started",
+                    elapsed_ns=read_started_ns-started_ns,
+                    read_method="os.read" if stdout_fd is not None else "stream.read",
+                )
                 first_read = False
-            pcm = parec_stdout.read(block_bytes)
+
+            if stdout_fd is not None:
+                chunk = os.read(stdout_fd, max(1, block_bytes-len(pending)))
+            else:
+                chunk = parec_stdout.read(max(1, block_bytes-len(pending)))
             read_completed_ns = time.monotonic_ns()
-            if not pcm:
+
+            if chunk:
+                if first_stdout_ns is None:
+                    first_stdout_ns = read_completed_ns
+                    _audio_timing_event(
+                        "parec_first_stdout_data",
+                        elapsed_ns=first_stdout_ns-started_ns,
+                        read_duration_ns=read_completed_ns-read_started_ns,
+                        bytes=len(chunk),
+                        read_method="os.read" if stdout_fd is not None else "stream.read",
+                    )
+                pending.extend(chunk)
+            elif not pending:
                 break
-            if len(pcm) % _AUDIO_FRAME_SIZE:
-                raise RuntimeError("PCM byte count is not frame-aligned: {}".format(len(pcm)))
-            frames = len(pcm) // _AUDIO_FRAME_SIZE
-            nonzero_bytes = len(pcm) - pcm.count(0)
-            zero_block = nonzero_bytes == 0
-            if zero_block:
-                zero_block_streak += 1
-                max_zero_block_streak = max(max_zero_block_streak, zero_block_streak)
-            else:
-                zero_block_streak = 0
-            read_interval_ns = read_started_ns - previous_read_started_ns if previous_read_started_ns is not None else None
-            between_read_gap_ns = read_started_ns - previous_read_completed_ns if previous_read_completed_ns is not None else None
-            if first_pcm_ns is None:
-                first_pcm_ns = read_completed_ns
-                _audio_timing_event("parec_first_stdout_data", elapsed_ns=first_pcm_ns-started_ns, read_duration_ns=read_completed_ns-read_started_ns, bytes=len(pcm))
-                _audio_timing_event("parec_first_pcm_block", elapsed_ns=first_pcm_ns-started_ns, bytes=len(pcm), frames=frames)
-            if zero_block:
-                zero_blocks += 1
-            else:
-                nonzero_blocks += 1
-                if first_nonzero_ns is None:
-                    first_nonzero_ns = read_completed_ns
-                    _audio_timing_event("parec_first_nonzero_pcm_block", elapsed_ns=first_nonzero_ns-started_ns, sequence=blocks, frames=frames)
-            write_started_ns = time.monotonic_ns()
-            written = ffmpeg_stdin.write(pcm)
-            ffmpeg_stdin.flush()
-            write_completed_ns = time.monotonic_ns()
-            write_ns = write_completed_ns - write_started_ns
-            if written != len(pcm):
-                raise RuntimeError("Short FFmpeg stdin write: {} of {} bytes".format(written, len(pcm)))
-            if first_write_ns is None:
-                first_write_ns = write_completed_ns
-                _audio_timing_event("ffmpeg_first_write_completed", elapsed_ns=first_write_ns-started_ns, bytes=written, frames=frames)
-            _audio_timing_event(
-                "pcm_block", sequence=blocks, first_frame=total_frames, frame_count=frames,
-                bytes=len(pcm), read_duration_ns=read_completed_ns-read_started_ns,
-                read_start_interval_ns=read_interval_ns, between_read_gap_ns=between_read_gap_ns,
-                ffmpeg_write_duration_ns=write_ns, zero_pcm_block=zero_block,
-                nonzero_bytes=nonzero_bytes, zero_bytes=len(pcm)-nonzero_bytes,
-                cumulative_frames=total_frames+frames,
-            )
-            blocks += 1
-            total_frames += frames
-            total_bytes += len(pcm)
-            max_read_ns = max(max_read_ns, read_completed_ns-read_started_ns)
-            max_write_ns = max(max_write_ns, write_ns)
-            if read_interval_ns is not None:
-                max_interval_ns = max(max_interval_ns, read_interval_ns)
-            if between_read_gap_ns is not None:
-                max_gap_ns = max(max_gap_ns, between_read_gap_ns)
-            previous_read_started_ns, previous_read_completed_ns = read_started_ns, read_completed_ns
+
+            while len(pending) >= block_bytes or (not chunk and pending):
+                take = block_bytes if len(pending) >= block_bytes else len(pending)
+                pcm = bytes(pending[:take])
+                del pending[:take]
+                if len(pcm) % _AUDIO_FRAME_SIZE:
+                    raise RuntimeError(
+                        "PCM byte count is not frame-aligned: {}".format(len(pcm))
+                    )
+                block_completed_ns = time.monotonic_ns()
+                block_started_ns = pending_started_ns or read_started_ns
+                frames = len(pcm) // _AUDIO_FRAME_SIZE
+                nonzero_bytes = len(pcm) - pcm.count(0)
+                zero_block = nonzero_bytes == 0
+                if zero_block:
+                    zero_block_streak += 1
+                    max_zero_block_streak = max(max_zero_block_streak, zero_block_streak)
+                    zero_blocks += 1
+                else:
+                    zero_block_streak = 0
+                    nonzero_blocks += 1
+                    if first_nonzero_ns is None:
+                        first_nonzero_ns = block_completed_ns
+                        _audio_timing_event(
+                            "parec_first_nonzero_pcm_block",
+                            elapsed_ns=first_nonzero_ns-started_ns,
+                            sequence=blocks, frames=frames,
+                        )
+
+                read_interval_ns = (
+                    block_started_ns-previous_read_started_ns
+                    if previous_read_started_ns is not None else None
+                )
+                between_read_gap_ns = (
+                    block_started_ns-previous_read_completed_ns
+                    if previous_read_completed_ns is not None else None
+                )
+                if first_pcm_ns is None:
+                    first_pcm_ns = block_completed_ns
+                    _audio_timing_event(
+                        "parec_first_pcm_block",
+                        elapsed_ns=first_pcm_ns-started_ns,
+                        bytes=len(pcm), frames=frames,
+                    )
+
+                write_started_ns = time.monotonic_ns()
+                written = ffmpeg_stdin.write(pcm)
+                ffmpeg_stdin.flush()
+                write_completed_ns = time.monotonic_ns()
+                write_ns = write_completed_ns-write_started_ns
+                if written != len(pcm):
+                    raise RuntimeError(
+                        "Short FFmpeg stdin write: {} of {} bytes".format(written, len(pcm))
+                    )
+                if first_write_ns is None:
+                    first_write_ns = write_completed_ns
+                    _audio_timing_event(
+                        "ffmpeg_first_write_completed",
+                        elapsed_ns=first_write_ns-started_ns,
+                        bytes=written, frames=frames,
+                    )
+                _audio_timing_event(
+                    "pcm_block", sequence=blocks, first_frame=total_frames,
+                    frame_count=frames, bytes=len(pcm),
+                    read_duration_ns=block_completed_ns-block_started_ns,
+                    read_start_interval_ns=read_interval_ns,
+                    between_read_gap_ns=between_read_gap_ns,
+                    ffmpeg_write_duration_ns=write_ns, zero_pcm_block=zero_block,
+                    nonzero_bytes=nonzero_bytes, zero_bytes=len(pcm)-nonzero_bytes,
+                    cumulative_frames=total_frames+frames,
+                )
+                blocks += 1
+                total_frames += frames
+                total_bytes += len(pcm)
+                max_read_ns = max(max_read_ns, block_completed_ns-block_started_ns)
+                max_write_ns = max(max_write_ns, write_ns)
+                if read_interval_ns is not None:
+                    max_interval_ns = max(max_interval_ns, read_interval_ns)
+                if between_read_gap_ns is not None:
+                    max_gap_ns = max(max_gap_ns, between_read_gap_ns)
+                previous_read_started_ns = block_started_ns
+                previous_read_completed_ns = block_completed_ns
+                pending_started_ns = block_completed_ns if pending else None
+
+            if not chunk:
+                break
     except Exception as exc:
         read_error = "{}: {}".format(type(exc).__name__, exc)
         errors.append(exc)
@@ -964,6 +1030,7 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
             "wall_minus_audio_duration_ns": finished_ns-started_ns-audio_ns,
             "zero_pcm_blocks": zero_blocks, "nonzero_pcm_blocks": nonzero_blocks,
             "max_consecutive_zero_blocks": max_zero_block_streak,
+            "first_stdout_data_elapsed_ns": first_stdout_ns-started_ns if first_stdout_ns is not None else None,
             "first_pcm_elapsed_ns": first_pcm_ns-started_ns if first_pcm_ns is not None else None,
             "first_nonzero_pcm_elapsed_ns": first_nonzero_ns-started_ns if first_nonzero_ns is not None else None,
             "first_ffmpeg_write_elapsed_ns": first_write_ns-started_ns if first_write_ns is not None else None,
