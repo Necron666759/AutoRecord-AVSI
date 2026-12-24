@@ -3,7 +3,7 @@ name: Release packages
 on:
   push:
     tags:
-      - "v1.1.3"
+      - "v1.1.4"
   workflow_dispatch:
     inputs:
       ref:
@@ -36,21 +36,21 @@ jobs:
           chmod +x build-appimage.sh AppDir/AppRun
           ./build-appimage.sh --skip-deps
           mkdir -p release-dist
-          cp Recorder-x86_64.AppImage release-dist/AVSI-x86_64-1.1.3.AppImage
+          cp Recorder-x86_64.AppImage release-dist/AVSI-x86_64-1.1.4.AppImage
 
       - name: Verify and checksum package
         working-directory: release-dist
         run: |
-          test -s AVSI-x86_64-1.1.3.AppImage
-          file AVSI-x86_64-1.1.3.AppImage
-          sha256sum AVSI-x86_64-1.1.3.AppImage > SHA256SUMS-linux.txt
+          test -s AVSI-x86_64-1.1.4.AppImage
+          file AVSI-x86_64-1.1.4.AppImage
+          sha256sum AVSI-x86_64-1.1.4.AppImage > SHA256SUMS-linux.txt
 
       - name: Upload Linux package
         uses: actions/upload-artifact@v6
         with:
-          name: AVSI-1.1.3-linux-x86_64
+          name: AVSI-1.1.4-linux-x86_64
           path: |
-            release-dist/AVSI-x86_64-1.1.3.AppImage
+            release-dist/AVSI-x86_64-1.1.4.AppImage
             release-dist/SHA256SUMS-linux.txt
           if-no-files-found: error
           retention-days: 30
@@ -73,31 +73,31 @@ jobs:
 
       - name: Build Windows packages
         env:
-          RELEASE_VERSION: "1.1.3"
+          RELEASE_VERSION: "1.1.4"
           WINEDEBUG: "-all"
           WINEDLLOVERRIDES: "mscoree,mshtml="
         run: |
           chmod +x WinPort/build-windows.sh
           WinPort/build-windows.sh --skip-deps --no-msi
           mkdir -p release-dist
-          cp WinPort/dist-windows/AutoRecord-portable.exe release-dist/AVSI-x86_64-Portable-1.1.3.exe
-          cp WinPort/dist-windows/AutoRecord-Setup.exe release-dist/AVSI-x86_64-Setup-1.1.3.exe
+          cp WinPort/dist-windows/AutoRecord-portable.exe release-dist/AVSI-x86_64-Portable-1.1.4.exe
+          cp WinPort/dist-windows/AutoRecord-Setup.exe release-dist/AVSI-x86_64-Setup-1.1.4.exe
 
       - name: Verify and checksum packages
         working-directory: release-dist
         run: |
-          test -s AVSI-x86_64-Portable-1.1.3.exe
-          test -s AVSI-x86_64-Setup-1.1.3.exe
-          file AVSI-x86_64-Portable-1.1.3.exe AVSI-x86_64-Setup-1.1.3.exe
-          sha256sum AVSI-x86_64-Portable-1.1.3.exe AVSI-x86_64-Setup-1.1.3.exe > SHA256SUMS-windows.txt
+          test -s AVSI-x86_64-Portable-1.1.4.exe
+          test -s AVSI-x86_64-Setup-1.1.4.exe
+          file AVSI-x86_64-Portable-1.1.4.exe AVSI-x86_64-Setup-1.1.4.exe
+          sha256sum AVSI-x86_64-Portable-1.1.4.exe AVSI-x86_64-Setup-1.1.4.exe > SHA256SUMS-windows.txt
 
       - name: Upload Windows packages
         uses: actions/upload-artifact@v6
         with:
-          name: AVSI-1.1.3-windows-x86_64
+          name: AVSI-1.1.4-windows-x86_64
           path: |
-            release-dist/AVSI-x86_64-Portable-1.1.3.exe
-            release-dist/AVSI-x86_64-Setup-1.1.3.exe
+            release-dist/AVSI-x86_64-Portable-1.1.4.exe
+            release-dist/AVSI-x86_64-Setup-1.1.4.exe
             release-dist/SHA256SUMS-windows.txt
           if-no-files-found: error
           retention-days: 30
@@ -106,7 +106,7 @@ jobs:
     name: Publish GitHub Release
     runs-on: ubuntu-22.04
     needs: [appimage, windows]
-    if: github.event_name == 'push' && github.ref == 'refs/tags/v1.1.3'
+    if: github.event_name == 'push' && github.ref == 'refs/tags/v1.1.4'
     steps:
       - name: Check out tagged source
         uses: actions/checkout@v7
@@ -122,9 +122,9 @@ jobs:
       - name: Verify release assets
         working-directory: release-dist
         run: |
-          test -s AVSI-x86_64-1.1.3.AppImage
-          test -s AVSI-x86_64-Portable-1.1.3.exe
-          test -s AVSI-x86_64-Setup-1.1.3.exe
+          test -s AVSI-x86_64-1.1.4.AppImage
+          test -s AVSI-x86_64-Portable-1.1.4.exe
+          test -s AVSI-x86_64-Setup-1.1.4.exe
           test -s SHA256SUMS-linux.txt
           test -s SHA256SUMS-windows.txt
           ls -lh
@@ -133,33 +133,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          LINUX_ARTIFACT_ID=$(gh api "repos/Necron666759/AutoRecord-AVSI/actions/runs/${GITHUB_RUN_ID}/artifacts" --jq '.artifacts[] | select(.name == "AVSI-1.1.3-linux-x86_64") | .id')
-          WINDOWS_ARTIFACT_ID=$(gh api "repos/Necron666759/AutoRecord-AVSI/actions/runs/${GITHUB_RUN_ID}/artifacts" --jq '.artifacts[] | select(.name == "AVSI-1.1.3-windows-x86_64") | .id')
+          LINUX_ARTIFACT_ID=$(gh api "repos/Necron666759/AutoRecord-AVSI/actions/runs/${GITHUB_RUN_ID}/artifacts" --jq '.artifacts[] | select(.name == "AVSI-1.1.4-linux-x86_64") | .id')
+          WINDOWS_ARTIFACT_ID=$(gh api "repos/Necron666759/AutoRecord-AVSI/actions/runs/${GITHUB_RUN_ID}/artifacts" --jq '.artifacts[] | select(.name == "AVSI-1.1.4-windows-x86_64") | .id')
           test -n "$LINUX_ARTIFACT_ID"
           test -n "$WINDOWS_ARTIFACT_ID"
 
           cat > release-notes.md <<'RELEASE_NOTES'
-          # Auto Record — What's New and Fixed in Version 1.1.3
+          # Auto Record — What's New and Fixed in Version 1.1.4
 
-          ### YouTube Recording Lifecycle and Audio Capture
+          ### Audio Capture
 
-          - **Fixed YouTube recording lifecycle:** Improved handling of recording sessions, video playback completion, and transitions between videos.
-          - **Prevented empty audio recordings:** Added PCM frame validation so empty or invalid WAV captures are not treated as successful recordings or converted into MP3 files.
-          - **Improved next-video detection:** Fixed title detection when YouTube switches to another video without reloading the page. The recorder now uses additional YouTube metadata sources and waits for stable title information.
-          - **Started audio capture earlier:** Audio capture now starts immediately after active YouTube playback is detected, before waiting for the video title to become available. This reduces the risk of missing the beginning of a recording.
-          - **Added video identity validation:** The recorder verifies that the active video has not changed while its title is being resolved. Recordings from a switched video are discarded rather than saved under an incorrect filename.
-          - **Improved recording diagnostics:** Added logging for YouTube playback position at detection, audio capture startup delay, and title-resolution time.
+          - **Set an explicit capture latency target:** PulseAudio/PipeWire capture now requests a 50 ms latency instead of relying on the server's default buffer negotiation.
+          - **Preserved the existing YouTube recording lifecycle fixes:** Video identity checks, title resolution, and clean audio finalization remain in place.
 
-          ### Regression Tests and Compatibility
+          ### Runtime and Diagnostics
 
-          - Added regression tests covering YouTube recording lifecycle, next-video title detection, video identity validation, and capture startup order.
-          - Verified Python compilation and regression tests on **Ubuntu and Windows**.
+          - **Removed temporary audio and PipeWire diagnostic instrumentation from distributable packages:** AppImage, portable Windows executable, and Windows installer builds no longer include the diagnostic probes or verbose timing events.
+          - **Kept diagnostic modules and synthetic PulseAudio probes in the repository:** They remain available for module-level tests and CI without being shipped to end users.
 
           ## Release Assets
 
-          - `AVSI-x86_64-1.1.3.AppImage`
-          - `AVSI-x86_64-Portable-1.1.3.exe`
-          - `AVSI-x86_64-Setup-1.1.3.exe`
+          - `AVSI-x86_64-1.1.4.AppImage`
+          - `AVSI-x86_64-Portable-1.1.4.exe`
+          - `AVSI-x86_64-Setup-1.1.4.exe`
 
           ### SHA-256 Checksums
 
@@ -172,6 +168,6 @@ jobs:
 
           gh release create "$GITHUB_REF_NAME" release-dist/* \
             --repo Necron666759/AutoRecord-AVSI \
-            --title "Auto Record — Audio/Video Stream Interceptor 1.1.3" \
+            --title "Auto Record — Audio/Video Stream Interceptor 1.1.4" \
             --latest \
             --notes-file release-notes.md

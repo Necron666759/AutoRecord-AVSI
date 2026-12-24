@@ -59,9 +59,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import platform
-import re
 import shutil
 import signal
 import subprocess
@@ -79,7 +77,6 @@ from auto_record_suno import (
     cleanup_autorecord_firefox_profiles,
     GeckoSession,
     FirefoxAudioIsolator,
-    get_descendant_pids,
     ensure_parec,
     get_default_sink_name,
     list_audio_devices,
@@ -108,7 +105,6 @@ from encode_helpers import (
     resolve_video_mux_audio_args,
 )
 from screen_capture import start_video_capture
-from pipewire_diagnostics import collect_pipewire_snapshot
 
 
 # --------------------------------------------------------------------------
@@ -235,17 +231,8 @@ const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
 // The watch URL is updated by YouTube's SPA navigation; playerData and
 // playerResponse can briefly describe the previous item during that transition.
 const videoId = urlVideoId || playerData.video_id || details.videoId || '';
-const cleanTitle = value => (typeof value === 'string' ? value : '')
-    .replace(/\\s*-\\s*YouTube\\s*$/, '').replace(/\\s+/g, ' ').trim();
+const cleanTitle = value => (value || '').replace(/\\s*-\\s*YouTube\\s*$/, '').trim();
 const isGenericTitle = value => !value || /^(youtube|home|)$/.test(value.toLowerCase());
-const domTitle = document.querySelector(
-    'ytd-watch-metadata h1 yt-formatted-string, ' +
-    'h1.ytd-watch-metadata yt-formatted-string, ' +
-    'h1.title yt-formatted-string, ' +
-    'meta[name="title"]'
-);
-const jsonLdTitles = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
-    .map(node => { try { const data = JSON.parse(node.textContent); return data.name || data.headline || ''; } catch (_) { return ''; } });
 let title = '';
 // First prefer title fields tied to the exact video ID. During YouTube SPA
 // navigation, player metadata can lag behind the URL or temporarily be empty.
@@ -299,7 +286,6 @@ return {
     innerScreenX: window.mozInnerScreenX || 0,
     innerScreenY: window.mozInnerScreenY || 0,
     devicePixelRatio: window.devicePixelRatio || 1,
-    browserPerfNowMs: performance.now(),
 };
 """
 
@@ -456,10 +442,6 @@ def _drain_audio_output_after_end(session, monitor_source):
     # can flush or truncate audio that is still queued for the capture stream.
     # Let the PulseAudio monitor/capture latency elapse before stopping parec.
     latency = _pulse_monitor_latency_seconds(monitor_source)
-    _audio_timing_event(
-        "pulse_audio_tail_latency", monitor_source=monitor_source,
-        latency_seconds=latency,
-    )
 
     if latency is None:
         print(
@@ -640,7 +622,6 @@ def wait_for_video_end(
         window.__autorecordCaptureToken = arguments[0];
         window.__autorecordEndedCaptureToken = '';
         window.__autorecordEndedVideoId = '';
-        window.__autorecordEndedPerfMs = null;
     """, [capture_token])
     script = """
     const el = document.querySelector('video');
@@ -677,7 +658,6 @@ def wait_for_video_end(
                 } catch (_) {}
                 window.__autorecordEndedCaptureToken = captureToken;
                 window.__autorecordEndedVideoId = endedVideoId || videoId;
-                window.__autorecordEndedPerfMs = performance.now();
             }
         };
         el.__autorecordEndedListener = listener;
@@ -688,34 +668,17 @@ def wait_for_video_end(
         videoId: videoId,
         endedCaptureToken: window.__autorecordEndedCaptureToken || '',
         endedVideoId: window.__autorecordEndedVideoId || '',
-        endedPerfMs: window.__autorecordEndedPerfMs,
         src: el.currentSrc || el.src || '',
         ended: !!el.ended,
         currentTime: Number(el.currentTime) || 0,
         duration: Number.isFinite(el.duration) && el.duration > 0
             ? el.duration
             : (details.videoId === videoId ? Number(details.lengthSeconds) : 0),
-        paused: !!el.paused,
-        readyState: el.readyState,
-        networkState: el.networkState,
-        playbackRate: el.playbackRate,
-        bufferedEnd: el.buffered.length ? el.buffered.end(el.buffered.length - 1) : null,
-        seekableEnd: el.seekable.length ? el.seekable.end(el.seekable.length - 1) : null,
-        browserPerfNowMs: performance.now(),
     };
     """
     state = session.execute_script(script)
     if state is None:
         return "player_missing"
-    session._autorecord_last_state = state
-    _audio_timing_event(
-        "player_state_initial", video_id=state.get("videoId"),
-        current_time=state.get("currentTime"), duration=state.get("duration"),
-        paused=state.get("paused"), ended=state.get("ended"),
-        ready_state=state.get("readyState"), network_state=state.get("networkState"),
-        playback_rate=state.get("playbackRate"), buffered_end=state.get("bufferedEnd"),
-        seekable_end=state.get("seekableEnd"), browser_perf_ms=state.get("browserPerfNowMs"),
-    )
 
     # Таймер рассчитывается по оставшейся части ролика на момент старта
     # захвата, а не по полной длительности плюс произвольные 10 секунд.
@@ -727,8 +690,6 @@ def wait_for_video_end(
         duration = 0.0
     remaining = max(0.0, duration - current_time) if duration > 0 else max(0.0, timeout)
     deadline = time.monotonic() + remaining + 2.0
-    last_progress_log = time.monotonic()
-    last_progress_media_time = current_time
 
     while True:
         state_id = (state.get("videoId") or "").strip()
@@ -762,22 +723,6 @@ def wait_for_video_end(
         state = session.execute_script(script)
         if state is None:
             return "player_missing"
-        session._autorecord_last_state = state
-        progress_now = time.monotonic()
-        if progress_now - last_progress_log >= 5.0:
-            progress_media_time = float(state.get("currentTime") or 0.0)
-            _audio_timing_event(
-                "player_progress",
-                host_interval_ns=round((progress_now-last_progress_log)*1_000_000_000),
-                current_time=progress_media_time, media_delta_seconds=progress_media_time-last_progress_media_time,
-                duration=state.get("duration"), paused=state.get("paused"),
-                ended=state.get("ended"), ready_state=state.get("readyState"),
-                network_state=state.get("networkState"), playback_rate=state.get("playbackRate"),
-                buffered_end=state.get("bufferedEnd"), seekable_end=state.get("seekableEnd"),
-                browser_perf_ms=state.get("browserPerfNowMs"),
-            )
-            last_progress_log = progress_now
-            last_progress_media_time = progress_media_time
 
     print(
         "WARNING: таймаут ожидания окончания исходного видео — останавливаю запись.",
@@ -789,474 +734,6 @@ def wait_for_video_end(
 # --------------------------------------------------------------------------
 # Запись одного ролика
 # --------------------------------------------------------------------------
-
-_AUDIO_TIMING_PREFIX = "[AVSI_AUDIO_TIMING]"
-_AUDIO_SAMPLE_RATE = 96000
-_AUDIO_CHANNELS = 2
-_AUDIO_SAMPLE_WIDTH = 3
-_AUDIO_FRAME_SIZE = _AUDIO_CHANNELS * _AUDIO_SAMPLE_WIDTH
-_AUDIO_RELAY_BLOCK_MS = 250
-_AUDIO_RELAY_BLOCK_BYTES = _AUDIO_SAMPLE_RATE * _AUDIO_RELAY_BLOCK_MS // 1000 * _AUDIO_FRAME_SIZE
-_AUDIO_TIMING_LOG_LOCK = threading.Lock()
-
-
-def _audio_timing_event(event: str, **fields) -> dict:
-    record = {"event": event, "monotonic_ns": time.monotonic_ns(), **fields}
-    with _AUDIO_TIMING_LOG_LOCK:
-        print(_AUDIO_TIMING_PREFIX + " " + json.dumps(
-            record, ensure_ascii=False, separators=(",", ":"), default=str,
-        ), flush=True)
-    return record
-
-
-def _wait_for_parec_pulse_stream(parec_pid, monitor_source, spawned_ns, timeout=5.0, poll_interval=0.05):
-    """Log when PulseAudio registers parec on the requested monitor source."""
-    started = time.monotonic()
-    _audio_timing_event("parec_pulse_attach_probe_started", pid=parec_pid, monitor_source=monitor_source, elapsed_since_spawn_ns=time.monotonic_ns()-spawned_ns)
-    try:
-        sources = subprocess.run(["pactl", "list", "sources"], capture_output=True, text=True, check=True, timeout=2).stdout
-        target_source_index = None
-        for block in sources.split("Source #")[1:]:
-            lines = block.splitlines()
-            try: source_index = int(lines[0].strip().split()[0])
-            except (IndexError, ValueError): continue
-            source_name = next((line.strip().partition(":")[2].strip() for line in lines if line.strip().startswith("Name:")), None)
-            if source_name == monitor_source:
-                target_source_index = source_index
-                break
-        if target_source_index is None:
-            _audio_timing_event("parec_pulse_attach_probe_error", pid=parec_pid, monitor_source=monitor_source, error="monitor_source_not_found")
-            return
-        while time.monotonic() - started < timeout:
-            output = subprocess.run(["pactl", "list", "source-outputs"], capture_output=True, text=True, check=True, timeout=2).stdout
-            for block in output.split("Source Output #")[1:]:
-                lines = block.splitlines()
-                try: output_index = int(lines[0].strip().split()[0])
-                except (IndexError, ValueError): continue
-                source_index = process_id = None
-                for line in lines:
-                    stripped = line.strip()
-                    if stripped.startswith("Source:"):
-                        try: source_index = int(stripped.partition(":")[2].strip().split()[0])
-                        except ValueError: pass
-                    elif stripped.startswith("application.process.id"):
-                        try: process_id = int(stripped.partition("=")[2].strip().strip(chr(34)))
-                        except ValueError: pass
-                if process_id == int(parec_pid) and source_index == target_source_index:
-                    _audio_timing_event("parec_pulse_stream_attached", pid=parec_pid, monitor_source=monitor_source, source_index=source_index, source_output_index=output_index, elapsed_since_spawn_ns=time.monotonic_ns()-spawned_ns, probe_elapsed_ns=round((time.monotonic()-started)*1000000000))
-                    return
-            time.sleep(poll_interval)
-        _audio_timing_event("parec_pulse_stream_attach_timeout", pid=parec_pid, monitor_source=monitor_source, expected_source_index=target_source_index, timeout_seconds=timeout, elapsed_since_spawn_ns=time.monotonic_ns()-spawned_ns)
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        _audio_timing_event("parec_pulse_attach_probe_error", pid=parec_pid, monitor_source=monitor_source, error="{}: {}".format(type(exc).__name__, exc), elapsed_since_spawn_ns=time.monotonic_ns()-spawned_ns)
-
-
-def _parse_parec_pulse_snapshot(output, parec_pid, monitor_source, firefox_pids=None):
-    """Extract the capture stream and Firefox sink-inputs across every sink."""
-    def blocks(header):
-        matches = list(re.finditer(
-            r"(?m)^" + re.escape(header) + r"(\d+)\s*$", output,
-        ))
-        result = []
-        for position, match in enumerate(matches):
-            end = matches[position + 1].start() if position + 1 < len(matches) else len(output)
-            result.append((int(match.group(1)), output[match.end():end].splitlines()))
-        return result
-
-    def fields(lines):
-        prefixes = (
-            "Name:", "State:", "Corked:", "Buffer Latency:", "Sink Latency:",
-            "Source Latency:", "Latency:", "Configured Latency:",
-            "Sample Specification:", "Requested Latency:", "Mute:",
-            "application.name", "application.process.id", "media.name",
-            "device.description:",
-        )
-        return [
-            line.strip() for line in lines
-            if line.strip().startswith(prefixes)
-        ]
-
-    def value(lines, prefix):
-        for line in lines:
-            stripped = line.strip()
-            if stripped.startswith(prefix):
-                return stripped.partition(":")[2].strip()
-        return None
-
-    sink_name = monitor_source[:-len(".monitor")] if monitor_source.endswith(".monitor") else ""
-    sink_blocks = blocks("Sink #")
-    sink_names = {index: value(lines, "Name:") for index, lines in sink_blocks}
-    source_index = next(
-        (index for index, lines in blocks("Source #") if value(lines, "Name:") == monitor_source),
-        None,
-    )
-    sink_index = next(
-        (index for index, lines in sink_blocks if value(lines, "Name:") == sink_name),
-        None,
-    )
-
-    source_output = None
-    for index, lines in blocks("Source Output #"):
-        source_value = value(lines, "Source:")
-        pid_value = next(
-            (line.strip().partition("=")[2].strip().strip('"')
-             for line in lines if line.strip().startswith("application.process.id")),
-            None,
-        )
-        try:
-            matches_pid = int(pid_value) == int(parec_pid)
-            matches_source = int(source_value) == source_index
-        except (TypeError, ValueError):
-            matches_pid = matches_source = False
-        if matches_pid and matches_source:
-            source_output = {"index": index, "fields": fields(lines)}
-            break
-
-    firefox_pid_set = None
-    if firefox_pids is not None:
-        firefox_pid_set = {int(pid) for pid in firefox_pids}
-    sink_inputs = []
-    for index, lines in blocks("Sink Input #"):
-        try:
-            input_sink = int(value(lines, "Sink:"))
-        except (TypeError, ValueError):
-            continue
-        pid_value = next(
-            (line.strip().partition("=")[2].strip().strip('"')
-             for line in lines if line.strip().startswith("application.process.id")),
-            None,
-        )
-        if firefox_pid_set is None:
-            matches_firefox = input_sink == sink_index
-        else:
-            try:
-                matches_firefox = int(pid_value) in firefox_pid_set
-            except (TypeError, ValueError):
-                matches_firefox = False
-        if matches_firefox:
-            sink_inputs.append({
-                "index": index,
-                "sink": input_sink,
-                "sink_name": sink_names.get(input_sink),
-                "fields": fields(lines),
-            })
-
-    source_lines = next(
-        (lines for index, lines in blocks("Source #") if index == source_index),
-        [],
-    )
-    sink_lines = next(
-        (lines for index, lines in sink_blocks if index == sink_index),
-        [],
-    )
-    return {
-        "monitor_source_index": source_index,
-        "capture_sink_index": sink_index,
-        "monitor_source": fields(source_lines),
-        "capture_sink": fields(sink_lines),
-        "parec_source_output": source_output,
-        "firefox_sink_inputs": sink_inputs,
-    }
-
-def _watch_parec_pulse_state(
-    parec_pid, monitor_source, started_ns, first_data_event,
-    timeout=3.0, poll_interval=0.25, firefox_root_pid=None,
-):
-    """Sample PulseAudio and PipeWire independently until first PCM or timeout."""
-    deadline = time.monotonic() + timeout
-    sample_index = 0
-    if sys.platform.startswith("linux"):
-        _audio_timing_event(
-            "pipewire_diagnostics_started",
-            pw_dump_path=shutil.which("pw-dump"),
-            firefox_root_pid=firefox_root_pid,
-            monitor_source=monitor_source,
-            timeout_seconds=timeout,
-            poll_interval_seconds=poll_interval,
-        )
-    while True:
-        firefox_pids = None
-        try:
-            if firefox_root_pid is not None:
-                firefox_pids = get_descendant_pids(firefox_root_pid)
-        except Exception as exc:
-            _audio_timing_event(
-                "firefox_pid_snapshot_error",
-                sample_index=sample_index,
-                error="{}: {}".format(type(exc).__name__, exc),
-            )
-
-        # Keep the two diagnostics independent: pactl failures must not
-        # suppress the PipeWire graph snapshot.
-        try:
-            result = subprocess.run(
-                ["pactl", "list"], capture_output=True, text=True,
-                check=True, timeout=1.5,
-            )
-            snapshot = _parse_parec_pulse_snapshot(
-                result.stdout, parec_pid, monitor_source,
-                firefox_pids=firefox_pids,
-            )
-            _audio_timing_event(
-                "parec_pulse_state_sample",
-                sample_index=sample_index,
-                elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
-                first_pcm_seen=first_data_event.is_set(),
-                firefox_root_pid=firefox_root_pid,
-                **snapshot,
-            )
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            _audio_timing_event(
-                "parec_pulse_state_sample_error",
-                sample_index=sample_index,
-                elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
-                error="{}: {}".format(type(exc).__name__, exc),
-            )
-
-        if sys.platform.startswith("linux"):
-            graph_started_ns = time.monotonic_ns()
-            try:
-                pipewire_snapshot = collect_pipewire_snapshot(
-                    firefox_pids=firefox_pids,
-                    monitor_source=monitor_source,
-                    timeout=0.5,
-                )
-                _audio_timing_event(
-                    "pipewire_graph_sample",
-                    sample_index=sample_index,
-                    elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
-                    collection_duration_ns=time.monotonic_ns() - graph_started_ns,
-                    first_pcm_seen=first_data_event.is_set(),
-                    **pipewire_snapshot,
-                )
-            except Exception as exc:
-                _audio_timing_event(
-                    "pipewire_graph_sample_error",
-                    sample_index=sample_index,
-                    elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
-                    collection_duration_ns=time.monotonic_ns() - graph_started_ns,
-                    error="{}: {}".format(type(exc).__name__, exc),
-                )
-
-        sample_index += 1
-        if first_data_event.is_set():
-            return
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            _audio_timing_event(
-                "parec_pulse_state_sampling_timeout",
-                timeout_seconds=timeout,
-                sample_count=sample_index,
-                elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
-            )
-            return
-        first_data_event.wait(min(poll_interval, remaining))
-
-def _watch_parec_stdout_readable(parec_stdout, started_ns, timeout=10.0, poll_interval=0.05):
-    """Observe pipe readability without consuming bytes or delaying the relay."""
-    import select
-
-    probe_started_ns = time.monotonic_ns()
-    _audio_timing_event(
-        "parec_stdout_readiness_probe_started",
-        elapsed_since_relay_start_ns=probe_started_ns-started_ns,
-    )
-    try:
-        fd = parec_stdout.fileno()
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            remaining = max(0.0, deadline - time.monotonic())
-            readable, _, _ = select.select([fd], [], [], min(poll_interval, remaining))
-            if readable:
-                ready_ns = time.monotonic_ns()
-                _audio_timing_event(
-                    "parec_stdout_pipe_readable",
-                    elapsed_since_relay_start_ns=ready_ns-started_ns,
-                    elapsed_since_probe_start_ns=ready_ns-probe_started_ns,
-                )
-                return
-        _audio_timing_event(
-            "parec_stdout_readiness_timeout",
-            timeout_seconds=timeout,
-            elapsed_since_relay_start_ns=time.monotonic_ns()-started_ns,
-        )
-    except (OSError, ValueError, TypeError) as exc:
-        _audio_timing_event(
-            "parec_stdout_readiness_probe_error",
-            error="{}: {}".format(type(exc).__name__, exc),
-            elapsed_since_relay_start_ns=time.monotonic_ns()-started_ns,
-        )
-
-
-def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: list,
-                           block_bytes: int = _AUDIO_RELAY_BLOCK_BYTES,
-                           first_data_event=None) -> None:
-    """Relay PCM without waiting for a full block in Python's buffered pipe reader."""
-    started_ns = time.monotonic_ns()
-    previous_read_started_ns = previous_read_completed_ns = None
-    total_frames = total_bytes = blocks = zero_blocks = nonzero_blocks = 0
-    zero_block_streak = max_zero_block_streak = 0
-    first_pcm_ns = first_nonzero_ns = first_write_ns = None
-    first_stdout_ns = None
-    max_read_ns = max_write_ns = max_interval_ns = max_gap_ns = 0
-    read_error = None
-    pending = bytearray()
-    pending_started_ns = None
-    first_read = True
-    try:
-        try:
-            stdout_fd = parec_stdout.fileno()
-        except (AttributeError, OSError, ValueError):
-            stdout_fd = None
-
-        while True:
-            read_started_ns = time.monotonic_ns()
-            if not pending:
-                pending_started_ns = read_started_ns
-            if first_read:
-                _audio_timing_event(
-                    "parec_stdout_first_read_started",
-                    elapsed_ns=read_started_ns-started_ns,
-                    read_method="os.read" if stdout_fd is not None else "stream.read",
-                )
-                first_read = False
-
-            if stdout_fd is not None:
-                chunk = os.read(stdout_fd, max(1, block_bytes-len(pending)))
-            else:
-                chunk = parec_stdout.read(max(1, block_bytes-len(pending)))
-            read_completed_ns = time.monotonic_ns()
-
-            if chunk:
-                if first_stdout_ns is None:
-                    first_stdout_ns = read_completed_ns
-                    if first_data_event is not None:
-                        first_data_event.set()
-                    _audio_timing_event(
-                        "parec_first_stdout_data",
-                        elapsed_ns=first_stdout_ns-started_ns,
-                        read_duration_ns=read_completed_ns-read_started_ns,
-                        bytes=len(chunk),
-                        read_method="os.read" if stdout_fd is not None else "stream.read",
-                    )
-                pending.extend(chunk)
-            elif not pending:
-                break
-
-            while len(pending) >= block_bytes or (not chunk and pending):
-                take = block_bytes if len(pending) >= block_bytes else len(pending)
-                pcm = bytes(pending[:take])
-                del pending[:take]
-                if len(pcm) % _AUDIO_FRAME_SIZE:
-                    raise RuntimeError(
-                        "PCM byte count is not frame-aligned: {}".format(len(pcm))
-                    )
-                block_completed_ns = time.monotonic_ns()
-                block_started_ns = pending_started_ns or read_started_ns
-                frames = len(pcm) // _AUDIO_FRAME_SIZE
-                nonzero_bytes = len(pcm) - pcm.count(0)
-                zero_block = nonzero_bytes == 0
-                if zero_block:
-                    zero_block_streak += 1
-                    max_zero_block_streak = max(max_zero_block_streak, zero_block_streak)
-                    zero_blocks += 1
-                else:
-                    zero_block_streak = 0
-                    nonzero_blocks += 1
-                    if first_nonzero_ns is None:
-                        first_nonzero_ns = block_completed_ns
-                        _audio_timing_event(
-                            "parec_first_nonzero_pcm_block",
-                            elapsed_ns=first_nonzero_ns-started_ns,
-                            sequence=blocks, frames=frames,
-                        )
-
-                read_interval_ns = (
-                    block_started_ns-previous_read_started_ns
-                    if previous_read_started_ns is not None else None
-                )
-                between_read_gap_ns = (
-                    block_started_ns-previous_read_completed_ns
-                    if previous_read_completed_ns is not None else None
-                )
-                if first_pcm_ns is None:
-                    first_pcm_ns = block_completed_ns
-                    _audio_timing_event(
-                        "parec_first_pcm_block",
-                        elapsed_ns=first_pcm_ns-started_ns,
-                        bytes=len(pcm), frames=frames,
-                    )
-
-                write_started_ns = time.monotonic_ns()
-                written = ffmpeg_stdin.write(pcm)
-                ffmpeg_stdin.flush()
-                write_completed_ns = time.monotonic_ns()
-                write_ns = write_completed_ns-write_started_ns
-                if written != len(pcm):
-                    raise RuntimeError(
-                        "Short FFmpeg stdin write: {} of {} bytes".format(written, len(pcm))
-                    )
-                if first_write_ns is None:
-                    first_write_ns = write_completed_ns
-                    _audio_timing_event(
-                        "ffmpeg_first_write_completed",
-                        elapsed_ns=first_write_ns-started_ns,
-                        bytes=written, frames=frames,
-                    )
-                _audio_timing_event(
-                    "pcm_block", sequence=blocks, first_frame=total_frames,
-                    frame_count=frames, bytes=len(pcm),
-                    read_duration_ns=block_completed_ns-block_started_ns,
-                    read_start_interval_ns=read_interval_ns,
-                    between_read_gap_ns=between_read_gap_ns,
-                    ffmpeg_write_duration_ns=write_ns, zero_pcm_block=zero_block,
-                    nonzero_bytes=nonzero_bytes, zero_bytes=len(pcm)-nonzero_bytes,
-                    cumulative_frames=total_frames+frames,
-                )
-                blocks += 1
-                total_frames += frames
-                total_bytes += len(pcm)
-                max_read_ns = max(max_read_ns, block_completed_ns-block_started_ns)
-                max_write_ns = max(max_write_ns, write_ns)
-                if read_interval_ns is not None:
-                    max_interval_ns = max(max_interval_ns, read_interval_ns)
-                if between_read_gap_ns is not None:
-                    max_gap_ns = max(max_gap_ns, between_read_gap_ns)
-                previous_read_started_ns = block_started_ns
-                previous_read_completed_ns = block_completed_ns
-                pending_started_ns = block_completed_ns if pending else None
-
-            if not chunk:
-                break
-    except Exception as exc:
-        read_error = "{}: {}".format(type(exc).__name__, exc)
-        errors.append(exc)
-        _audio_timing_event("audio_relay_error", error=read_error)
-    finally:
-        try:
-            ffmpeg_stdin.close()
-        except (BrokenPipeError, OSError):
-            pass
-        finished_ns = time.monotonic_ns()
-        audio_ns = round(total_frames * 1_000_000_000 / _AUDIO_SAMPLE_RATE)
-        summary.update({
-            "blocks": blocks, "total_bytes": total_bytes, "total_frames": total_frames,
-            "sample_rate": _AUDIO_SAMPLE_RATE, "channels": _AUDIO_CHANNELS,
-            "sample_width_bytes": _AUDIO_SAMPLE_WIDTH, "frame_size_bytes": _AUDIO_FRAME_SIZE,
-            "captured_audio_duration_ns": audio_ns, "relay_wall_duration_ns": finished_ns-started_ns,
-            "wall_minus_audio_duration_ns": finished_ns-started_ns-audio_ns,
-            "zero_pcm_blocks": zero_blocks, "nonzero_pcm_blocks": nonzero_blocks,
-            "max_consecutive_zero_blocks": max_zero_block_streak,
-            "first_stdout_data_elapsed_ns": first_stdout_ns-started_ns if first_stdout_ns is not None else None,
-            "first_pcm_elapsed_ns": first_pcm_ns-started_ns if first_pcm_ns is not None else None,
-            "first_nonzero_pcm_elapsed_ns": first_nonzero_ns-started_ns if first_nonzero_ns is not None else None,
-            "first_ffmpeg_write_elapsed_ns": first_write_ns-started_ns if first_write_ns is not None else None,
-            "max_read_duration_ns": max_read_ns, "max_ffmpeg_write_duration_ns": max_write_ns,
-            "max_read_start_interval_ns": max_interval_ns, "max_between_read_gap_ns": max_gap_ns,
-            "read_error": read_error,
-        })
-        _audio_timing_event("audio_relay_summary", **summary)
-
 
 def _wav_audio_frame_count(path):
     """Return decoded PCM frame count; a WAV header alone is not audio."""
@@ -1290,9 +767,7 @@ def record_and_save_video(
     previous_identity = getattr(session, "_autorecord_last_video_identity", None)
     info = None
     while time.monotonic() < deadline:
-        sample_host_before = time.monotonic()
         candidate = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
-        sample_host_after = time.monotonic()
         if (
             candidate is not None
             and candidate.get("readyState", 0) >= 1
@@ -1300,26 +775,11 @@ def record_and_save_video(
             and _is_new_video(candidate, previous_identity)
         ):
             info = candidate
-            browser_perf_ms = info.get("browserPerfNowMs")
-            if isinstance(browser_perf_ms, (int, float)):
-                info["_browser_clock_offset"] = (
-                    (sample_host_before + sample_host_after) / 2.0
-                    - float(browser_perf_ms) / 1000.0
-                )
-                info["_browser_clock_uncertainty"] = (
-                    sample_host_after - sample_host_before
-                ) / 2.0
             break
         time.sleep(0.3)
     if info is None:
         raise TimeoutError("Не дождался начала нового видео.")
     capture_detected_at = time.monotonic()
-    _audio_timing_event(
-        "player_playback_detected", video_id=info.get("videoId"),
-        src=info.get("src"), current_time=info.get("currentTime"),
-        duration=info.get("duration"), ready_state=info.get("readyState"),
-        paused=info.get("paused"), browser_perf_ms=info.get("browserPerfNowMs"),
-    )
 
     container_id = args.container
     container = get_container(container_id)
@@ -1341,62 +801,11 @@ def record_and_save_video(
     capture_error = None
 
     parec_proc = ffmpeg_audio_proc = ffmpeg_video_proc = None
-    audio_relay_thread = None
-    audio_relay_summary = {}
-    audio_relay_errors = []
-    recording_reason = "capture_error"
     try:
-        audio_capture_start_ns = time.monotonic_ns()
-        _audio_timing_event(
-            "video_detected", video_id=info.get("videoId"), src=info.get("src"),
-            current_time=info.get("currentTime"), duration=info.get("duration"),
-            ready_state=info.get("readyState"), paused=info.get("paused"),
-            browser_perf_ms=info.get("browserPerfNowMs"), monitor_source=monitor_source,
-            audio_format="s24le", sample_rate=_AUDIO_SAMPLE_RATE, channels=_AUDIO_CHANNELS,
-        )
-        parec_command = parec_raw_capture_args(monitor_source)
-        parec_spawned_ns = time.monotonic_ns()
-        parec_proc = subprocess.Popen(parec_command, stdout=subprocess.PIPE)
-        _audio_timing_event("parec_spawned", pid=parec_proc.pid,
-            elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
-            monitor_source=monitor_source, command=parec_command)
-        parec_attach_probe_thread = threading.Thread(
-            target=_wait_for_parec_pulse_stream,
-            args=(parec_proc.pid, monitor_source, parec_spawned_ns),
-            name="avsi-parec-pulse-attach-probe", daemon=True,
-        )
-        parec_attach_probe_thread.start()
-        parec_first_data_event = threading.Event()
-        if sys.platform.startswith("linux"):
-            pulse_state_thread = threading.Thread(
-                target=_watch_parec_pulse_state,
-                args=(parec_proc.pid, monitor_source, audio_capture_start_ns, parec_first_data_event),
-                kwargs={"firefox_root_pid": session.firefox_pid},
-                name="avsi-parec-pulse-state", daemon=True,
-            )
-            pulse_state_thread.start()
-        ffmpeg_audio_proc = subprocess.Popen(
-            ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav), stdin=subprocess.PIPE,
-        )
-        _audio_timing_event("ffmpeg_spawned", pid=ffmpeg_audio_proc.pid,
-            elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
-            output=str(raw_wav))
-        if sys.platform.startswith("linux"):
-            readiness_thread = threading.Thread(
-                target=_watch_parec_stdout_readable,
-                args=(parec_proc.stdout, time.monotonic_ns()),
-                name="avsi-parec-stdout-readiness", daemon=True,
-            )
-            readiness_thread.start()
-        audio_relay_thread = threading.Thread(
-            target=_relay_parec_to_ffmpeg,
-            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors, _AUDIO_RELAY_BLOCK_BYTES, parec_first_data_event),
-            name="avsi-youtube-audio-relay", daemon=True,
-        )
-        audio_relay_thread.start()
-        _audio_timing_event("audio_relay_started",
-            elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
-            block_ms=_AUDIO_RELAY_BLOCK_MS)
+        # --- аудио: сырой захват в 96kHz/24bit, без гейтинга пауз (см. шапку) ---
+        parec_proc = subprocess.Popen(parec_raw_capture_args(monitor_source), stdout=subprocess.PIPE)
+        ffmpeg_audio_proc = subprocess.Popen(ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav), stdin=parec_proc.stdout)
+        parec_proc.stdout.close()  # чтобы SIGPIPE корректно доходил при завершении ffmpeg
 
         detected_at = float(info.get("currentTime") or 0.0)
         print(f"YouTube currentTime при обнаружении: {detected_at:.3f}s")
@@ -1414,11 +823,6 @@ def record_and_save_video(
         title_wait_started = time.monotonic()
         detected_title = _wait_for_video_title(session, info)
         title_wait_elapsed = time.monotonic() - title_wait_started
-        _audio_timing_event(
-            "youtube_title_resolved", elapsed_ns=round(title_wait_elapsed * 1_000_000_000),
-            title_available=bool(detected_title), title=detected_title,
-            video_id=info.get("videoId"),
-        )
         matches, current_info = _video_snapshot_matches(session, info)
         current_time_after_title = float((current_info or {}).get("currentTime") or 0.0)
         print(
@@ -1467,31 +871,11 @@ def record_and_save_video(
                 session, expected_time,
                 video_id=info.get("videoId"), expected_src=info.get("src"),
             )
-            ended_perf_ms = getattr(session, "_autorecord_last_state", {}).get("endedPerfMs")
-            if ended_perf_ms is not None and info.get("_browser_clock_offset") is not None:
-                session._autorecord_ended_host_monotonic = (
-                    float(ended_perf_ms) / 1000.0 + info["_browser_clock_offset"]
-                )
-                session._autorecord_ended_clock_uncertainty = info.get(
-                    "_browser_clock_uncertainty", 0.0
-                )
         except KeyboardInterrupt:
             reason = "interrupted"
             if stop_event is not None:
                 stop_event.set()
-        recording_reason = reason
         print(f"Событие окончания: {reason}")
-        final_player_state = getattr(session, "_autorecord_last_state", None) or {}
-        player_media_elapsed = max(
-            0.0, float(final_player_state.get("currentTime") or 0.0)
-            - float(info.get("currentTime") or 0.0),
-        )
-        _audio_timing_event(
-            "player_recording_boundary", reason=reason, state=final_player_state,
-            player_media_elapsed_seconds=player_media_elapsed,
-            ended_host_monotonic=getattr(session, "_autorecord_ended_host_monotonic", None),
-            ended_clock_uncertainty=getattr(session, "_autorecord_ended_clock_uncertainty", None),
-        )
         if reason == "ended":
             _drain_audio_output_after_end(session, monitor_source)
 
@@ -1499,19 +883,9 @@ def record_and_save_video(
         capture_error = exc
     finally:
         print("Останавливаю захват...")
-        # SIGINT останавливает parec; relay дочитывает EOF и закрывает stdin FFmpeg.
+        # Stop the PulseAudio reader cleanly first. Its stdout closes with
+        # EOF, allowing FFmpeg to consume delivered PCM and finalize the WAV.
         _stop_parec_capture(parec_proc)
-        _audio_timing_event(
-            "parec_process_exited",
-            returncode=parec_proc.returncode if parec_proc is not None else None,
-        )
-        if audio_relay_thread is not None:
-            audio_relay_thread.join(timeout=15)
-            if audio_relay_thread.is_alive():
-                _audio_timing_event("audio_relay_join_timeout", timeout_seconds=15)
-                if ffmpeg_audio_proc is not None and ffmpeg_audio_proc.poll() is None:
-                    ffmpeg_audio_proc.terminate()
-                audio_relay_thread.join(timeout=5)
         if ffmpeg_video_proc is not None and ffmpeg_video_proc.poll() is None:
             ffmpeg_video_proc.terminate()
         if ffmpeg_audio_proc is not None:
@@ -1520,30 +894,6 @@ def record_and_save_video(
             except subprocess.TimeoutExpired:
                 ffmpeg_audio_proc.terminate()
                 ffmpeg_audio_proc.wait(timeout=10)
-            _audio_timing_event(
-                "ffmpeg_audio_process_exited", returncode=ffmpeg_audio_proc.returncode,
-                wav_exists=raw_wav.exists(),
-                wav_size_bytes=raw_wav.stat().st_size if raw_wav.exists() else 0,
-            )
-        if audio_relay_errors and capture_error is None:
-            capture_error = audio_relay_errors[0]
-        final_player_state = getattr(session, "_autorecord_last_state", None) or {}
-        player_media_elapsed = max(
-            0.0, float(final_player_state.get("currentTime") or 0.0)
-            - float(info.get("currentTime") or 0.0),
-        )
-        pcm_elapsed = audio_relay_summary.get("captured_audio_duration_ns", 0) / 1_000_000_000
-        first_pcm_elapsed = audio_relay_summary.get("first_pcm_elapsed_ns")
-        _audio_timing_event(
-            "audio_vs_player_duration",
-            reason=recording_reason,
-            player_media_elapsed_seconds=player_media_elapsed,
-            pcm_audio_duration_seconds=pcm_elapsed,
-            pcm_minus_player_elapsed_seconds=pcm_elapsed-player_media_elapsed,
-            pcm_minus_player_elapsed_frames=round((pcm_elapsed-player_media_elapsed)*_AUDIO_SAMPLE_RATE),
-            first_pcm_after_relay_start_ns=first_pcm_elapsed,
-            relay_summary=audio_relay_summary,
-        )
         if ffmpeg_video_proc is not None:
             try:
                 ffmpeg_video_proc.wait(timeout=15)
@@ -1807,11 +1157,6 @@ def main() -> int:
         session.quit()
         raise
     print(f"Захват звука изолирован: {monitor_source}")
-    _audio_timing_event(
-        "pulse_audio_isolation_ready", firefox_pid=session.firefox_pid,
-        monitor_source=monitor_source,
-        null_sink_name=getattr(audio_isolator, "null_sink_name", None),
-    )
 
     keepalive_proc = start_silence_keepalive(audio_isolator.null_sink_name)
 
@@ -1853,7 +1198,6 @@ def main() -> int:
         print("\nОстановлено пользователем (Ctrl+C).")
     finally:
         session.quit()
-        cleanup_autorecord_firefox_profiles()
         if keepalive_proc is not None:
             keepalive_proc.stop()
         audio_isolator.stop()
