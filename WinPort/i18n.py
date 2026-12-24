@@ -298,8 +298,6 @@ _CONSOLE_EN_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("ERROR: не удалось запустить захват звука", "ERROR: failed to start audio capture"),
     ("ВНИМАНИЕ: браузер недоступен", "WARNING: browser is unavailable"),
     ("Перезапускаю браузер (попытка", "Restarting browser (attempt"),
-    ("через", "in"),
-    ("сек.", "s."),
     ("Плеер найден", "Player detected"),
     ("Нужна Windows 10 версии 2004 (сборка 19041) или новее / Windows 11.", "Windows 10 version 2004 (build 19041) or later / Windows 11 is required."),
     ("Аварийный вариант без изоляции (пишет ВЕСЬ звук системы):", "Fallback mode without isolation (records ALL system audio):"),
@@ -336,7 +334,6 @@ _CONSOLE_EN_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Использую профиль Firefox:", "Using Firefox profile:"),
     ("не удалось запустить ни одного файла.", "no files could be saved."),
     ("Формат:", "Format:"),
-    ("Запись", "Recording"),
 )
 
 def console_language() -> str:
