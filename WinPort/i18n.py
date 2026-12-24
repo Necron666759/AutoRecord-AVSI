@@ -276,7 +276,6 @@ _CONSOLE_EN_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Готово (только звук):", "Done (audio only):"),
     ("Кодирую звук", "Encoding audio"),
     ("Использую ffmpeg:", "Using ffmpeg:"),
-    ("ВНИМАНИЕ:", "WARNING:"),
     ("Нажмите play на нужном видео. Скрипт работает непрерывно — Ctrl+C для остановки.", "Press Play on the desired video. The script runs continuously — Ctrl+C to stop."),
     ("Остановлено пользователем — запись сохранена, завершаю сессию.", "Stopped by user — recording saved; ending the session."),
     ("Остановлено пользователем (Ctrl+C).", "Stopped by user (Ctrl+C)."),
@@ -290,7 +289,6 @@ _CONSOLE_EN_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Всего сохранено:", "Total saved:"),
     ("ERROR: видео-запись несовместима с --headless", "ERROR: video recording is incompatible with --headless"),
     ("WARNING: не удалось определить длительность видео заранее.", "WARNING: Could not determine the video duration in advance."),
-    ("WARNING: не удалось определить длительность", "WARNING: could not determine the duration"),
     ("WARNING: не удалось развернуть окно Firefox на весь экран", "WARNING: could not maximize the Firefox window"),
     ("WARNING: название ролика не найдено в метаданных; использую идентификатор видео.", "WARNING: video title not found in metadata; using the video ID."),
     ("WARNING: захват звука прервался с ошибкой:", "WARNING: audio capture stopped with an error:"),
@@ -595,10 +593,12 @@ def translate_console_text(value: object, lang: str | None = None) -> str:
         return text
     for source, target in (*_CONSOLE_EN_REPLACEMENTS, *_CONSOLE_EN_EXTRA_REPLACEMENTS):
         text = text.replace(source, target)
-    text = _re.sub(r" через (\d+(?:\.\d+)?)с", r" in \1s", text)
-    text = _re.sub(r" до (\d+(?:\.\d+)?)с", r" for up to \1s", text)
-    text = _re.sub(r" за (\d+(?:\.\d+)?)с", r" within \1s", text)
+    text = _re.sub(r"через (\d+(?:\.\d+)?)с", r"in \1s", text)
+    text = _re.sub(r"до (\d+(?:\.\d+)?)с", r"for up to \1s", text)
+    text = _re.sub(r"за (\d+(?:\.\d+)?)с", r"within \1s", text)
+    text = _re.sub(r"(\d+(?:\.\d+)?)с", r"\1s", text)
     text = _re.sub(r"Запись (\d+(?:\.\d+)?) с —", r"Recording for \1s —", text)
+    text = _re.sub(r"ВНИМАНИЕ:", "WARNING:", text)
     return text
 
 
