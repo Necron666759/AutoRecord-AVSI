@@ -47,6 +47,37 @@ class ConsoleLocalizationTests(unittest.TestCase):
         with patch.dict(os.environ, {"AVSI_LANGUAGE": "ru"}):
             self.assertEqual(i18n.console_language(), "ru")
 
+    def test_recording_worker_print_literals_are_fully_localized(self):
+        import ast
+        import re
+
+        worker_paths = (
+            ROOT / "auto_record_suno.py",
+            ROOT / "auto_record_youtube.py",
+            ROOT / "AppDir" / "usr" / "bin" / "auto_record_suno.py",
+            ROOT / "AppDir" / "usr" / "bin" / "auto_record_youtube.py",
+            ROOT / "WinPort" / "auto_record_suno.py",
+            ROOT / "WinPort" / "auto_record_youtube.py",
+            ROOT / "WinPort" / "screen_capture.py",
+            ROOT / "WinPort" / "encode_helpers.py",
+            ROOT / "WinPort" / "firefox_profile_cleanup.py",
+            ROOT / "WinPort" / "win_audio_loopback.py",
+        )
+        for path in worker_paths:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                if not isinstance(node.func, ast.Name) or node.func.id != "print":
+                    continue
+                for part in ast.walk(node):
+                    if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                        if re.search(r"[А-Яа-яЁё]", part.value):
+                            translated = i18n.translate_console_text(part.value, "en")
+                            with self.subTest(path=path.relative_to(ROOT), line=node.lineno,
+                                              message=part.value):
+                                self.assertNotRegex(translated, r"[А-Яа-яЁё]")
+
     def test_appimage_i18n_is_in_sync_with_linux_source(self):
         source = (ROOT / "i18n.py").read_bytes()
         packaged = (ROOT / "AppDir" / "usr" / "bin" / "i18n.py").read_bytes()
