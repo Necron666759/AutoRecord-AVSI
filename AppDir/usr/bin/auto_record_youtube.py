@@ -61,6 +61,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -78,6 +79,7 @@ from auto_record_suno import (
     cleanup_autorecord_firefox_profiles,
     GeckoSession,
     FirefoxAudioIsolator,
+    get_descendant_pids,
     ensure_parec,
     get_default_sink_name,
     list_audio_devices,
@@ -839,8 +841,8 @@ def _wait_for_parec_pulse_stream(parec_pid, monitor_source, spawned_ns, timeout=
         _audio_timing_event("parec_pulse_attach_probe_error", pid=parec_pid, monitor_source=monitor_source, error="{}: {}".format(type(exc).__name__, exc), elapsed_since_spawn_ns=time.monotonic_ns()-spawned_ns)
 
 
-def _parse_parec_pulse_snapshot(output, parec_pid, monitor_source):
-    """Extract only the PulseAudio objects relevant to this capture."""
+def _parse_parec_pulse_snapshot(output, parec_pid, monitor_source, firefox_pids=None):
+    """Extract the capture stream and Firefox sink-inputs across every sink."""
     def blocks(header):
         matches = list(re.finditer(
             r"(?m)^" + re.escape(header) + r"(\d+)\s*$", output,
@@ -872,12 +874,14 @@ def _parse_parec_pulse_snapshot(output, parec_pid, monitor_source):
         return None
 
     sink_name = monitor_source[:-len(".monitor")] if monitor_source.endswith(".monitor") else ""
+    sink_blocks = blocks("Sink #")
+    sink_names = {index: value(lines, "Name:") for index, lines in sink_blocks}
     source_index = next(
         (index for index, lines in blocks("Source #") if value(lines, "Name:") == monitor_source),
         None,
     )
     sink_index = next(
-        (index for index, lines in blocks("Sink #") if value(lines, "Name:") == sink_name),
+        (index for index, lines in sink_blocks if value(lines, "Name:") == sink_name),
         None,
     )
 
@@ -898,22 +902,41 @@ def _parse_parec_pulse_snapshot(output, parec_pid, monitor_source):
             source_output = {"index": index, "fields": fields(lines)}
             break
 
+    firefox_pid_set = None
+    if firefox_pids is not None:
+        firefox_pid_set = {int(pid) for pid in firefox_pids}
     sink_inputs = []
-    if sink_index is not None:
-        for index, lines in blocks("Sink Input #"):
+    for index, lines in blocks("Sink Input #"):
+        try:
+            input_sink = int(value(lines, "Sink:"))
+        except (TypeError, ValueError):
+            continue
+        pid_value = next(
+            (line.strip().partition("=")[2].strip().strip('"')
+             for line in lines if line.strip().startswith("application.process.id")),
+            None,
+        )
+        if firefox_pid_set is None:
+            matches_firefox = input_sink == sink_index
+        else:
             try:
-                matches_sink = int(value(lines, "Sink:")) == sink_index
+                matches_firefox = int(pid_value) in firefox_pid_set
             except (TypeError, ValueError):
-                matches_sink = False
-            if matches_sink:
-                sink_inputs.append({"index": index, "fields": fields(lines)})
+                matches_firefox = False
+        if matches_firefox:
+            sink_inputs.append({
+                "index": index,
+                "sink": input_sink,
+                "sink_name": sink_names.get(input_sink),
+                "fields": fields(lines),
+            })
 
     source_lines = next(
         (lines for index, lines in blocks("Source #") if index == source_index),
         [],
     )
     sink_lines = next(
-        (lines for index, lines in blocks("Sink #") if index == sink_index),
+        (lines for index, lines in sink_blocks if index == sink_index),
         [],
     )
     return {
@@ -925,10 +948,9 @@ def _parse_parec_pulse_snapshot(output, parec_pid, monitor_source):
         "firefox_sink_inputs": sink_inputs,
     }
 
-
 def _watch_parec_pulse_state(
     parec_pid, monitor_source, started_ns, first_data_event,
-    timeout=3.0, poll_interval=0.25,
+    timeout=3.0, poll_interval=0.25, firefox_root_pid=None,
 ):
     """Sample Firefox routing and parec source-output state until first PCM or timeout."""
     deadline = time.monotonic() + timeout
@@ -939,14 +961,20 @@ def _watch_parec_pulse_state(
                 ["pactl", "list"], capture_output=True, text=True,
                 check=True, timeout=1.5,
             )
+            firefox_pids = (
+                get_descendant_pids(firefox_root_pid)
+                if firefox_root_pid is not None else None
+            )
             snapshot = _parse_parec_pulse_snapshot(
                 result.stdout, parec_pid, monitor_source,
+                firefox_pids=firefox_pids,
             )
             _audio_timing_event(
                 "parec_pulse_state_sample",
                 sample_index=sample_index,
                 elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
                 first_pcm_seen=first_data_event.is_set(),
+                firefox_root_pid=firefox_root_pid,
                 **snapshot,
             )
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -1289,6 +1317,7 @@ def record_and_save_video(
             pulse_state_thread = threading.Thread(
                 target=_watch_parec_pulse_state,
                 args=(parec_proc.pid, monitor_source, audio_capture_start_ns, parec_first_data_event),
+                kwargs={"firefox_root_pid": session.firefox_pid},
                 name="avsi-parec-pulse-state", daemon=True,
             )
             pulse_state_thread.start()
