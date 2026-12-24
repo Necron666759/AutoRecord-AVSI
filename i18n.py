@@ -614,6 +614,15 @@ _CONSOLE_EN_EXTRA_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("ошибка:", "error:"),
     ("Запущенный основной firefox-bin", "The main firefox-bin"),
     ("например, Program Files", "for example, Program Files"),
+
+    ("запись только из этого Firefox", "capturing audio from this Firefox instance only"),
+    ("чтобы не закрывать основной Firefox", "so the main Firefox instance can stay open"),
+    ("с временным профилем", "with a temporary profile"),
+    ("профилем, основной профиль пользователя при этом не затрагивается.", "profile; the user's main profile will not be affected."),
+    ("оставляю как WAV", "keeping WAV"),
+    ("возможна короткая пустота в начале записи", "a brief silence may occur at the beginning of the recording"),
+    ("проверка каждые", "checking every"),
+    ("после обнаружения", "after detection"),
 )
 
 
