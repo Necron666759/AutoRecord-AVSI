@@ -632,7 +632,7 @@ def translate_console_text(value: object, lang: str | None = None) -> str:
     text = _re.sub(r"(\d+(?:\.\d+)?)с", r"\1s", text)
     text = _re.sub(r"Запись (\d+(?:\.\d+)?) с —", r"Recording for \1s —", text)
     text = _re.sub(r"ВНИМАНИЕ:", "WARNING:", text)
-    text = _re.sub(r"(WARNING: could not use the directory .*?) для (.*?) —", r"\\1 for \\2 —", text)
+    text = _re.sub(r"(WARNING: could not use the directory .*?) для (.*?) —", r"\1 for \2 —", text)
     text = text.replace("WARNING: Firefox closed во время записи", "WARNING: Firefox closed during recording")
     return text
 
