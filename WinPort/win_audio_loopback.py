@@ -38,6 +38,10 @@ win_audio_loopback.py  (чистый ctypes, БЕЗ comtypes)
 
 from __future__ import annotations
 
+from i18n import install_console_translation
+
+install_console_translation()
+
 import collections
 import ctypes
 import sys
