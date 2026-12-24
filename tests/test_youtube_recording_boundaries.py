@@ -75,6 +75,7 @@ def load_helpers(path):
         "signal": __import__("signal"),
         "wave": __import__("wave"),
         "json": __import__("json"),
+        "re": __import__("re"),
         "os": __import__("os"),
         "threading": __import__("threading"),
         "_AUDIO_TIMING_PREFIX": "[AVSI_AUDIO_TIMING]",
