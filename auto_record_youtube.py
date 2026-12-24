@@ -452,6 +452,10 @@ def _drain_audio_output_after_end(session, monitor_source):
     # can flush or truncate audio that is still queued for the capture stream.
     # Let the PulseAudio monitor/capture latency elapse before stopping parec.
     latency = _pulse_monitor_latency_seconds(monitor_source)
+    _audio_timing_event(
+        "pulse_audio_tail_latency", monitor_source=monitor_source,
+        latency_seconds=latency,
+    )
 
     if latency is None:
         print(
@@ -807,6 +811,7 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
     started_ns = time.monotonic_ns()
     previous_read_started_ns = previous_read_completed_ns = None
     total_frames = total_bytes = blocks = zero_blocks = nonzero_blocks = 0
+    zero_block_streak = max_zero_block_streak = 0
     first_pcm_ns = first_nonzero_ns = first_write_ns = None
     max_read_ns = max_write_ns = max_interval_ns = max_gap_ns = 0
     read_error = None
@@ -820,7 +825,13 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
             if len(pcm) % _AUDIO_FRAME_SIZE:
                 raise RuntimeError("PCM byte count is not frame-aligned: {}".format(len(pcm)))
             frames = len(pcm) // _AUDIO_FRAME_SIZE
-            zero_block = not any(pcm)
+            nonzero_bytes = len(pcm) - pcm.count(0)
+            zero_block = nonzero_bytes == 0
+            if zero_block:
+                zero_block_streak += 1
+                max_zero_block_streak = max(max_zero_block_streak, zero_block_streak)
+            else:
+                zero_block_streak = 0
             read_interval_ns = read_started_ns - previous_read_started_ns if previous_read_started_ns is not None else None
             between_read_gap_ns = read_started_ns - previous_read_completed_ns if previous_read_completed_ns is not None else None
             if first_pcm_ns is None:
@@ -848,6 +859,7 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
                 bytes=len(pcm), read_duration_ns=read_completed_ns-read_started_ns,
                 read_start_interval_ns=read_interval_ns, between_read_gap_ns=between_read_gap_ns,
                 ffmpeg_write_duration_ns=write_ns, zero_pcm_block=zero_block,
+                nonzero_bytes=nonzero_bytes, zero_bytes=len(pcm)-nonzero_bytes,
                 cumulative_frames=total_frames+frames,
             )
             blocks += 1
@@ -878,6 +890,7 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
             "captured_audio_duration_ns": audio_ns, "relay_wall_duration_ns": finished_ns-started_ns,
             "wall_minus_audio_duration_ns": finished_ns-started_ns-audio_ns,
             "zero_pcm_blocks": zero_blocks, "nonzero_pcm_blocks": nonzero_blocks,
+            "max_consecutive_zero_blocks": max_zero_block_streak,
             "first_pcm_elapsed_ns": first_pcm_ns-started_ns if first_pcm_ns is not None else None,
             "first_nonzero_pcm_elapsed_ns": first_nonzero_ns-started_ns if first_nonzero_ns is not None else None,
             "first_ffmpeg_write_elapsed_ns": first_write_ns-started_ns if first_write_ns is not None else None,
@@ -1085,9 +1098,18 @@ def record_and_save_video(
             if stop_event is not None:
                 stop_event.set()
         print(f"Событие окончания: {reason}")
+        final_player_state = getattr(session, "_autorecord_last_state", None) or {}
+        player_media_elapsed = max(
+            0.0, float(final_player_state.get("currentTime") or 0.0)
+            - float(info.get("currentTime") or 0.0),
+        )
+        pcm_elapsed = audio_relay_summary.get("captured_audio_duration_ns", 0) / 1_000_000_000
         _audio_timing_event(
-            "player_recording_boundary", reason=reason,
-            state=getattr(session, "_autorecord_last_state", None),
+            "player_recording_boundary", reason=reason, state=final_player_state,
+            player_media_elapsed_seconds=player_media_elapsed,
+            pcm_audio_duration_seconds=pcm_elapsed,
+            pcm_minus_player_elapsed_seconds=pcm_elapsed-player_media_elapsed,
+            pcm_minus_player_elapsed_frames=round((pcm_elapsed-player_media_elapsed)*_AUDIO_SAMPLE_RATE),
             ended_host_monotonic=getattr(session, "_autorecord_ended_host_monotonic", None),
             ended_clock_uncertainty=getattr(session, "_autorecord_ended_clock_uncertainty", None),
         )
@@ -1100,6 +1122,10 @@ def record_and_save_video(
         print("Останавливаю захват...")
         # SIGINT останавливает parec; relay дочитывает EOF и закрывает stdin FFmpeg.
         _stop_parec_capture(parec_proc)
+        _audio_timing_event(
+            "parec_process_exited",
+            returncode=parec_proc.returncode if parec_proc is not None else None,
+        )
         if audio_relay_thread is not None:
             audio_relay_thread.join(timeout=15)
             if audio_relay_thread.is_alive():
