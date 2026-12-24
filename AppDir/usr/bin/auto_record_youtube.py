@@ -386,7 +386,7 @@ def _parse_pulse_monitor_latency(
             playback_latencies.append((buffer_latency or 0.0) + (sink_latency or 0.0))
 
     capture_latencies = []
-    for block in source_outputs_output.split("Source Output #"):
+    for block in source_outputs_output.split("\nSource Output #"):
         target_source = None
         buffer_latency = None
         source_latency = None
@@ -816,7 +816,7 @@ def _wait_for_parec_pulse_stream(parec_pid, monitor_source, spawned_ns, timeout=
             return
         while time.monotonic() - started < timeout:
             output = subprocess.run(["pactl", "list", "source-outputs"], capture_output=True, text=True, check=True, timeout=2).stdout
-            for block in output.split("\nSource Output #")[1:]:
+            for block in output.split("Source Output #")[1:]:
                 lines = block.splitlines()
                 try: output_index = int(lines[0].strip().split()[0])
                 except (IndexError, ValueError): continue
