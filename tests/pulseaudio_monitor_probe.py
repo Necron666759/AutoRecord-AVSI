@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Measure PulseAudio monitor readiness before and after sink-input routing."""
+"""Measure PulseAudio monitor readiness with AVSI's libpulse-simple keepalive."""
 from __future__ import annotations
 
+import ctypes
 import math
 import os
 import re
@@ -11,9 +12,68 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 from pathlib import Path
+
+
+class SampleSpec(ctypes.Structure):
+    _fields_ = [
+        ("format", ctypes.c_int),
+        ("rate", ctypes.c_uint32),
+        ("channels", ctypes.c_uint8),
+    ]
+
+
+class PulseKeepalive:
+    """The same libpulse-simple silence stream used by AVSI."""
+
+    def __init__(self, sink_name):
+        library_name = ctypes.util.find_library("pulse-simple")
+        if not library_name:
+            raise RuntimeError("libpulse-simple was not found")
+        self.lib = ctypes.CDLL(library_name)
+        self.lib.pa_simple_new.restype = ctypes.c_void_p
+        self.lib.pa_simple_new.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p,
+            ctypes.c_char_p, ctypes.POINTER(SampleSpec), ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+        ]
+        self.lib.pa_simple_write.restype = ctypes.c_int
+        self.lib.pa_simple_write.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_int),
+        ]
+        self.lib.pa_simple_free.restype = None
+        self.lib.pa_simple_free.argtypes = [ctypes.c_void_p]
+
+        spec = SampleSpec(format=3, rate=44100, channels=2)  # PA_SAMPLE_S16LE
+        error = ctypes.c_int(0)
+        self.handle = self.lib.pa_simple_new(
+            None, b"auto_record_suno", 0, sink_name.encode("utf-8"),
+            b"keepalive-silence", ctypes.byref(spec), None, None,
+            ctypes.byref(error),
+        )
+        if not self.handle:
+            raise RuntimeError(f"pa_simple_new failed with PulseAudio error {error.value}")
+        self.stop_event = threading.Event()
+        self.buffer = ctypes.create_string_buffer(bytes(4096))
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        error = ctypes.c_int(0)
+        while not self.stop_event.is_set():
+            if self.lib.pa_simple_write(
+                self.handle, self.buffer, 4096, ctypes.byref(error)
+            ) < 0:
+                break
+
+    def stop(self):
+        self.stop_event.set()
+        self.thread.join(timeout=2)
+        self.lib.pa_simple_free(self.handle)
 
 
 def run(command, env, *, timeout=10, check=True):
@@ -122,6 +182,7 @@ def main():
         ], env=env, stdout=daemon_log, stderr=subprocess.STDOUT, start_new_session=True)
 
         parec = paplay = None
+        keepalive = None
         module_ids = []
         try:
             wait_for_server(env, daemon, log_path)
@@ -149,33 +210,33 @@ def main():
             print("Capture source:", source)
             print("Loopback: capture monitor -> independent null output sink")
 
-            tone = root / "stimulus.wav"
-            make_tone(tone)
-
-            # Experiment 1: parec attaches while monitor has no sink-input.
+            # Start the exact libpulse-simple keepalive AVSI uses before parec.
+            keepalive = PulseKeepalive(capture_sink)
+            time.sleep(0.1)
             parec = subprocess.Popen([
                 "parec", "--device", source, "--raw",
                 "--format=s16le", "--rate=48000", "--channels=2",
             ], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
             idle_started = time.monotonic()
             idle_first, idle_nonzero, idle_bytes = read_until_nonzero(
-                parec.stdout, timeout=1.5,
+                parec.stdout, timeout=1.0,
             )
             idle_elapsed = idle_first - idle_started if idle_first is not None else None
             print(
-                "Idle monitor:",
+                "AVSI keepalive monitor readiness:",
                 f"first_data_s={idle_elapsed!r}",
                 f"nonzero_before_playback={idle_nonzero is not None}",
                 f"bytes={idle_bytes}",
                 flush=True,
             )
 
-            # Direct route baseline: playback is created on the capture sink.
+            tone = root / "stimulus.wav"
+            make_tone(tone)
             direct_started = time.monotonic()
             paplay = subprocess.Popen([
                 "paplay", f"--device={capture_sink}", str(tone),
             ], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            direct_first, direct_nonzero, direct_bytes = read_until_nonzero(
+            _, direct_nonzero, direct_bytes = read_until_nonzero(
                 parec.stdout, timeout=4.0,
             )
             _, paplay_error = paplay.communicate(timeout=5)
@@ -188,7 +249,7 @@ def main():
                 direct_nonzero - direct_started if direct_nonzero is not None else None
             )
             print(
-                "Direct route:",
+                "Direct route with keepalive:",
                 f"first_nonzero_after_paplay_s={direct_latency!r}",
                 f"bytes={direct_bytes}",
                 flush=True,
@@ -198,8 +259,7 @@ def main():
             stop_process(parec)
             parec = None
 
-            # Experiment 2: mimic Firefox initially playing on the ordinary sink,
-            # then being moved by AVSI's router to its isolated capture sink.
+            # Mimic Firefox playing on the ordinary sink before AVSI moves it.
             parec = subprocess.Popen([
                 "parec", "--device", source, "--raw",
                 "--format=s16le", "--rate=48000", "--channels=2",
@@ -209,19 +269,18 @@ def main():
                 "paplay", f"--device={output_sink}", str(tone),
             ], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             sink_input = find_paplay_sink_input(env)
-            # Simulate the periodic router discovering the new Firefox stream.
             time.sleep(0.5)
             move_started = time.monotonic()
             run(["pactl", "move-sink-input", sink_input, capture_sink], env)
             move_completed = time.monotonic()
-            moved_first, moved_nonzero, moved_bytes = read_until_nonzero(
+            _, moved_nonzero, moved_bytes = read_until_nonzero(
                 parec.stdout, timeout=3.0,
             )
-            _, moved_paplay_error = paplay.communicate(timeout=5)
+            _, moved_error = paplay.communicate(timeout=5)
             if paplay.returncode != 0:
                 raise RuntimeError(
                     f"routed paplay failed ({paplay.returncode}): "
-                    f"{moved_paplay_error.decode(errors='replace')}"
+                    f"{moved_error.decode(errors='replace')}"
                 )
             after_move = (
                 moved_nonzero - move_completed if moved_nonzero is not None else None
@@ -236,10 +295,12 @@ def main():
             )
             if after_move is None:
                 raise AssertionError("Moved paplay stream produced no monitor PCM")
-            print("RESULT: PASS — direct and delayed-routing paths both captured synthetic PCM")
+            print("RESULT: PASS — AVSI keepalive and both routed capture paths work")
         finally:
             stop_process(paplay)
             stop_process(parec)
+            if keepalive is not None:
+                keepalive.stop()
             for module_id in reversed(module_ids):
                 if module_id:
                     run(["pactl", "unload-module", module_id], env, check=False)
