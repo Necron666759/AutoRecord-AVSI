@@ -320,6 +320,16 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
         self.assertEqual(proc.sent, [signal.SIGINT])
         self.assertEqual(proc.waited, [10])
 
+    def test_linux_scripts_capture_browser_event_clock_and_translate_it(self):
+        for path in YOUTUBE_SCRIPTS[:2]:
+            with self.subTest(path=path.relative_to(ROOT)):
+                source = path.read_text(encoding="utf-8")
+                self.assertIn("browserPerfNowMs: performance.now()", source)
+                self.assertIn("window.__autorecordEndedPerfMs = performance.now()", source)
+                self.assertIn("endedPerfMs: window.__autorecordEndedPerfMs", source)
+                self.assertIn("_autorecord_ended_host_monotonic", source)
+                self.assertIn("_autorecord_ended_clock_uncertainty", source)
+
     def test_timeout_uses_remaining_duration_without_ten_second_extension(self):
         for path in YOUTUBE_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
