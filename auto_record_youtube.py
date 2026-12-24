@@ -912,6 +912,12 @@ def record_and_save_video(
     if info is None:
         raise TimeoutError("Не дождался начала нового видео.")
     capture_detected_at = time.monotonic()
+    _audio_timing_event(
+        "player_playback_detected", video_id=info.get("videoId"),
+        src=info.get("src"), current_time=info.get("currentTime"),
+        duration=info.get("duration"), ready_state=info.get("readyState"),
+        paused=info.get("paused"), browser_perf_ms=info.get("browserPerfNowMs"),
+    )
 
     container_id = args.container
     container = get_container(container_id)
@@ -982,6 +988,10 @@ def record_and_save_video(
         title_wait_started = time.monotonic()
         detected_title = _wait_for_video_title(session, info)
         title_wait_elapsed = time.monotonic() - title_wait_started
+        _audio_timing_event(
+            "youtube_title_resolved", elapsed_ns=round(title_wait_elapsed * 1_000_000_000),
+            title_available=bool(detected_title),
+        )
         matches, current_info = _video_snapshot_matches(session, info)
         current_time_after_title = float((current_info or {}).get("currentTime") or 0.0)
         print(
@@ -1043,6 +1053,12 @@ def record_and_save_video(
             if stop_event is not None:
                 stop_event.set()
         print(f"Событие окончания: {reason}")
+        _audio_timing_event(
+            "player_recording_boundary", reason=reason,
+            state=getattr(session, "_autorecord_last_state", None),
+            ended_host_monotonic=getattr(session, "_autorecord_ended_host_monotonic", None),
+            ended_clock_uncertainty=getattr(session, "_autorecord_ended_clock_uncertainty", None),
+        )
         if reason == "ended":
             _drain_audio_output_after_end(session, monitor_source)
 
@@ -1337,6 +1353,11 @@ def main() -> int:
         session.quit()
         raise
     print(f"Захват звука изолирован: {monitor_source}")
+    _audio_timing_event(
+        "pulse_audio_isolation_ready", firefox_pid=session.firefox_pid,
+        monitor_source=monitor_source,
+        null_sink_name=getattr(audio_isolator, "null_sink_name", None),
+    )
 
     keepalive_proc = start_silence_keepalive(audio_isolator.null_sink_name)
 
