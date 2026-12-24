@@ -20,7 +20,7 @@ class LinuxRealtimeLogTests(unittest.TestCase):
             with self.subTest(path=path.relative_to(ROOT)):
                 source = path.read_text(encoding="utf-8")
                 self.assertIn('_WORKER_ENV = {**os.environ, "PYTHONUNBUFFERED": "1"}', source)
-                self.assertIn("text=True, bufsize=1, env=_WORKER_ENV,", source)
+                self.assertIn('text=True, bufsize=1, env={**_WORKER_ENV, "AVSI_LANGUAGE": self.lang_var.get()},', source)
 
     def test_unbuffered_worker_emits_stdout_before_exit(self):
         env = {**os.environ, "PYTHONUNBUFFERED": "1"}
