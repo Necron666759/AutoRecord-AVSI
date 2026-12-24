@@ -60,6 +60,8 @@ class PulseKeepalive:
             raise RuntimeError(f"pa_simple_new failed with PulseAudio error {error.value}")
         self.stop_event = threading.Event()
         self.buffer = ctypes.create_string_buffer(bytes(4096))
+        self.write_count = 0
+        self.write_error = None
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -69,7 +71,9 @@ class PulseKeepalive:
             if self.lib.pa_simple_write(
                 self.handle, self.buffer, 4096, ctypes.byref(error)
             ) < 0:
+                self.write_error = error.value
                 break
+            self.write_count += 1
 
     def stop(self):
         self.stop_event.set()
@@ -225,6 +229,26 @@ def main():
                 parec.stdout, timeout=1.0,
             )
             idle_elapsed = idle_first - idle_started if idle_first is not None else None
+            sink_inputs = run(["pactl", "list", "sink-inputs"], env).stdout
+            keepalive_block = next(
+                (block for block in re.split(r"(?=Sink Input #)", sink_inputs)
+                 if "keepalive-silence" in block),
+                "",
+            )
+            keepalive_fields = [
+                line.strip() for line in keepalive_block.splitlines()
+                if any(key in line for key in (
+                    "Sink:", "State:", "Corked:", "Buffer Latency:",
+                    "application.name", "application.process.id", "media.name",
+                ))
+            ]
+            print(
+                "Keepalive stream:",
+                f"successful_writes={keepalive.write_count}",
+                f"write_error={keepalive.write_error!r}",
+                f"pulse_fields={keepalive_fields}",
+                flush=True,
+            )
             print(
                 "AVSI keepalive monitor readiness:",
                 f"first_data_s={idle_elapsed!r}",
