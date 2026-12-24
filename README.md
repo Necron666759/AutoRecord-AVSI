@@ -46,6 +46,16 @@ For details, see [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
 
 ---
 
+## Browser Authentication
+
+Before recording content from **YouTube** or **Suno**, make sure you are already signed in to the relevant website in your **main Firefox profile**.
+
+Auto Record uses an isolated copy of the Firefox profile for each recording session. Authentication must therefore be established in the main profile beforehand so that the required session data can be available to the isolated copy. Signing in through the isolated recording profile itself is not a supported way to authenticate.
+
+If you are not signed in to the service in your main Firefox profile, the recording session may open the website without your account access, and content that requires authentication may not be available for recording.
+
+---
+
 Donate $5 to buy food for a cat:
 <br>
 USDT(TRC20): TWEmMHfc5DbQuDru8oaXNoXxTNkqYJbsYv<br>
