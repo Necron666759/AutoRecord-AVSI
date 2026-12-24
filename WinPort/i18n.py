@@ -569,6 +569,13 @@ _CONSOLE_EN_EXTRA_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Windows build {build} (Process Loopback нужен >= 19041)", "Windows build {build} (Process Loopback requires >= 19041)"),
     ("Format: {cap.description}. Запись {seconds:.0f} с — включите звук в целевом приложении...", "Format: {cap.description}. Recording for {seconds:.0f}s — play audio in the target application..."),
     ("байт: {total}, ошибка: {cap.error}", "bytes: {total}, error: {cap.error}"),
+
+    ("WARNING: не удалось определить длительность трека заранее.", "WARNING: Could not determine the track duration in advance."),
+    ("ERROR: захват звука Firefox не запускается", "ERROR: Firefox audio capture cannot be started"),
+    ("Получено кадров:", "Frames received:"),
+    ("со звуком:", "with audio:"),
+    ("байт:", "bytes:"),
+    ("Windows build {build} (Process Loopback нужен >= 19041)", "Windows build {build} (Process Loopback requires >= 19041)"),
     ("Windows build", "Windows build"),
     ("Формат:", "Format:"),
     ("Самодиагностика работает только на Windows.", "Self-diagnostics are only available on Windows."),
@@ -591,6 +598,7 @@ def translate_console_text(value: object, lang: str | None = None) -> str:
     text = _re.sub(r" через (\d+(?:\.\d+)?)с", r" in \1s", text)
     text = _re.sub(r" до (\d+(?:\.\d+)?)с", r" for up to \1s", text)
     text = _re.sub(r" за (\d+(?:\.\d+)?)с", r" within \1s", text)
+    text = _re.sub(r"Запись (\d+(?:\.\d+)?) с —", r"Recording for \1s —", text)
     return text
 
 
