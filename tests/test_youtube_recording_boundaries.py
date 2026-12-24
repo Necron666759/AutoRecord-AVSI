@@ -56,7 +56,7 @@ def load_helpers(path):
         "_wav_audio_frame_count",
         "_wav_audio_duration",
     }
-    optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture", "_audio_timing_event", "_relay_parec_to_ffmpeg", "_wait_for_parec_pulse_stream"}
+    optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture", "_audio_timing_event", "_relay_parec_to_ffmpeg", "_wait_for_parec_pulse_stream", "_watch_parec_stdout_readable"}
     functions = [
         node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in required | optional
@@ -107,6 +107,27 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                 self.assertIn("parec_pulse_attach_probe_started", emitted)
                 self.assertIn("parec_pulse_stream_attached", emitted)
                 self.assertIn("source_output_index", emitted)
+
+    def test_linux_parec_stdout_readiness_probe_observes_without_consuming(self):
+        import unittest.mock
+
+        for path in YOUTUBE_SCRIPTS[:2]:
+            with self.subTest(path=path.relative_to(ROOT)):
+                source, helpers, clock = load_helpers(path)
+                helpers["time"].monotonic_ns = lambda: round(clock.monotonic() * 1_000_000_000)
+
+                class FakePipe:
+                    def fileno(self):
+                        return 42
+
+                with unittest.mock.patch("select.select", return_value=([42], [], [])) as selected, unittest.mock.patch("builtins.print") as printed:
+                    helpers["_watch_parec_stdout_readable"](FakePipe(), 0)
+                selected.assert_called_once()
+                emitted = " ".join(str(call) for call in printed.call_args_list)
+                self.assertIn("parec_stdout_readiness_probe_started", emitted)
+                self.assertIn("parec_stdout_pipe_readable", emitted)
+                self.assertIn("_watch_parec_stdout_readable", source)
+                self.assertIn("readiness_thread.start()", source)
 
     def test_linux_relay_marks_first_stdout_read_and_first_data(self):
         import io
