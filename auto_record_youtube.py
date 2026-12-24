@@ -1050,9 +1050,15 @@ def record_and_save_video(
         capture_error = exc
     finally:
         print("Останавливаю захват...")
-        # Stop the PulseAudio reader cleanly first. Its stdout closes with
-        # EOF, allowing FFmpeg to consume delivered PCM and finalize the WAV.
+        # SIGINT останавливает parec; relay дочитывает EOF и закрывает stdin FFmpeg.
         _stop_parec_capture(parec_proc)
+        if audio_relay_thread is not None:
+            audio_relay_thread.join(timeout=15)
+            if audio_relay_thread.is_alive():
+                _audio_timing_event("audio_relay_join_timeout", timeout_seconds=15)
+                if ffmpeg_audio_proc is not None and ffmpeg_audio_proc.poll() is None:
+                    ffmpeg_audio_proc.terminate()
+                audio_relay_thread.join(timeout=5)
         if ffmpeg_video_proc is not None and ffmpeg_video_proc.poll() is None:
             ffmpeg_video_proc.terminate()
         if ffmpeg_audio_proc is not None:
@@ -1061,6 +1067,13 @@ def record_and_save_video(
             except subprocess.TimeoutExpired:
                 ffmpeg_audio_proc.terminate()
                 ffmpeg_audio_proc.wait(timeout=10)
+            _audio_timing_event(
+                "ffmpeg_audio_process_exited", returncode=ffmpeg_audio_proc.returncode,
+                wav_exists=raw_wav.exists(),
+                wav_size_bytes=raw_wav.stat().st_size if raw_wav.exists() else 0,
+            )
+        if audio_relay_errors and capture_error is None:
+            capture_error = audio_relay_errors[0]
         if ffmpeg_video_proc is not None:
             try:
                 ffmpeg_video_proc.wait(timeout=15)
