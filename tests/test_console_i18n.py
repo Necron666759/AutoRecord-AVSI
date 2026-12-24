@@ -51,6 +51,19 @@ class ConsoleLocalizationTests(unittest.TestCase):
         import ast
         import re
 
+        def literal_parts(node):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value
+            if isinstance(node, ast.JoinedStr):
+                return "".join(
+                    value.value if isinstance(value, ast.Constant) and isinstance(value.value, str)
+                    else "{}"
+                    for value in node.values
+                )
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                return literal_parts(node.left) + literal_parts(node.right)
+            return ""
+
         worker_paths = (
             ROOT / "auto_record_suno.py",
             ROOT / "auto_record_youtube.py",
@@ -70,13 +83,13 @@ class ConsoleLocalizationTests(unittest.TestCase):
                     continue
                 if not isinstance(node.func, ast.Name) or node.func.id != "print":
                     continue
-                for part in ast.walk(node):
-                    if isinstance(part, ast.Constant) and isinstance(part.value, str):
-                        if re.search(r"[А-Яа-яЁё]", part.value):
-                            translated = i18n.translate_console_text(part.value, "en")
-                            with self.subTest(path=path.relative_to(ROOT), line=node.lineno,
-                                              message=part.value):
-                                self.assertNotRegex(translated, r"[А-Яа-яЁё]")
+                for arg in node.args:
+                    literal = literal_parts(arg)
+                    if re.search(r"[А-Яа-яЁё]", literal):
+                        translated = i18n.translate_console_text(literal, "en")
+                        with self.subTest(path=path.relative_to(ROOT), line=node.lineno,
+                                          message=literal):
+                            self.assertNotRegex(translated, r"[А-Яа-яЁё]")
 
     def test_appimage_i18n_is_in_sync_with_linux_source(self):
         source = (ROOT / "i18n.py").read_bytes()
