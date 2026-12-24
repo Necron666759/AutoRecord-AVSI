@@ -83,6 +83,10 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from i18n import install_console_translation
+
+install_console_translation()
+
 from format_options import (
     RAW_CAPTURE_RATE, RAW_CAPTURE_BIT_DEPTH, RAW_CAPTURE_WAV_CODEC, RAW_CAPTURE_FRAME_SIZE,
 )

@@ -686,7 +686,7 @@ class RecorderGUI(tk.Tk):
             self.proc = subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 bufsize=1, creationflags=_POPEN_CREATIONFLAGS,
-                env=_WORKER_ENV, **_WORKER_SUBPROCESS_KWARGS,
+                env={**_WORKER_ENV, "AVSI_LANGUAGE": self.lang_var.get()}, **_WORKER_SUBPROCESS_KWARGS,
             )
         except OSError as exc:
             messagebox.showerror(self._t("start_failed_title"), str(exc))
@@ -830,7 +830,7 @@ class RecorderGUI(tk.Tk):
             proc = subprocess.Popen(
                 cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 bufsize=1, creationflags=_ONESHOT_CREATIONFLAGS,
-                env=_WORKER_ENV, **_WORKER_SUBPROCESS_KWARGS,
+                env={**_WORKER_ENV, "AVSI_LANGUAGE": lang}, **_WORKER_SUBPROCESS_KWARGS,
             )
 
             def on_timeout() -> None:
@@ -867,7 +867,7 @@ class RecorderGUI(tk.Tk):
             result = subprocess.run(
                 cmd, capture_output=True, timeout=15, stdin=subprocess.DEVNULL,
                 creationflags=_ONESHOT_CREATIONFLAGS,
-                env=_WORKER_ENV, **_WORKER_SUBPROCESS_KWARGS,
+                env={**_WORKER_ENV, "AVSI_LANGUAGE": self.lang_var.get()}, **_WORKER_SUBPROCESS_KWARGS,
             )
             self._append_log(result.stdout + result.stderr)
             self._append_log(self._t("reset_firefox_cache_done_log"))

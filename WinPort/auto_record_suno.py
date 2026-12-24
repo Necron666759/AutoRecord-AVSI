@@ -76,6 +76,10 @@ import winreg
 import zipfile
 from pathlib import Path
 
+from i18n import install_console_translation
+
+install_console_translation()
+
 from format_options import (
     get_container, all_containers,
     RAW_CAPTURE_RATE, RAW_CAPTURE_BIT_DEPTH, RAW_CAPTURE_WAV_CODEC,
