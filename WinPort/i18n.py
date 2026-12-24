@@ -646,13 +646,13 @@ def translate_console_text(value: object, lang: str | None = None) -> str:
 
     for source, target in (*_CONSOLE_EN_REPLACEMENTS, *_CONSOLE_EN_EXTRA_REPLACEMENTS):
         text = text.replace(source, target)
-    text = _re.sub(r"через (\\d+(?:\\.\\d+)?)с", r"in \\1s", text)
-    text = _re.sub(r"до (\\d+(?:\\.\\d+)?)с", r"for up to \\1s", text)
-    text = _re.sub(r"за (\\d+(?:\\.\\d+)?)с", r"within \\1s", text)
-    text = _re.sub(r"(\\d+(?:\\.\\d+)?)с", r"\\1s", text)
-    text = _re.sub(r"Запись (\\d+(?:\\.\\d+)?) с —", r"Recording for \\1s —", text)
+    text = _re.sub(r"через (\d+(?:\.\d+)?)с", r"in \1s", text)
+    text = _re.sub(r"до (\d+(?:\.\d+)?)с", r"for up to \1s", text)
+    text = _re.sub(r"за (\d+(?:\.\d+)?)с", r"within \1s", text)
+    text = _re.sub(r"(\d+(?:\.\d+)?)с", r"\1s", text)
+    text = _re.sub(r"Запись (\d+(?:\.\d+)?) с —", r"Recording for \1s —", text)
     text = _re.sub(r"ВНИМАНИЕ:", "WARNING:", text)
-    text = _re.sub(r"(WARNING: could not use the directory .*?) для (.*?) —", r"\\1 for \\2 —", text)
+    text = _re.sub(r"(WARNING: could not use the directory .*?) для (.*?) —", r"\1 for \\2 —", text)
     text = text.replace("WARNING: Firefox closed во время записи", "WARNING: Firefox closed during recording")
     for index, original in enumerate(quoted):
         text = text.replace(f"\x00AVSI_QUOTED_{index}\x00", original)
