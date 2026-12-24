@@ -176,6 +176,52 @@ def stop_process(process):
             process.wait(timeout=2)
 
 
+def probe_low_latency_capture(env, capture_sink, source, tone):
+    """Exercise the AVSI PCM format with the requested low parec latency."""
+    parec = subprocess.Popen([
+        "parec", "--device", source, "--raw",
+        "--format=s24le", "--rate=96000", "--channels=2",
+        "--latency-msec=50",
+    ], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    paplay = None
+    try:
+        time.sleep(0.1)
+        playback_started = time.monotonic()
+        paplay = subprocess.Popen([
+            "paplay", f"--device={capture_sink}", str(tone),
+        ], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        first_data, first_nonzero, byte_count = read_until_nonzero(
+            parec.stdout, timeout=2.0,
+        )
+        _, playback_error = paplay.communicate(timeout=5)
+        if paplay.returncode != 0:
+            raise RuntimeError(
+                f"low-latency paplay failed ({paplay.returncode}): "
+                f"{playback_error.decode(errors='replace')}"
+            )
+        first_data_delay = (
+            first_data - playback_started if first_data is not None else None
+        )
+        first_nonzero_delay = (
+            first_nonzero - playback_started if first_nonzero is not None else None
+        )
+        print(
+            "AVSI 96kHz/24bit low-latency capture:",
+            f"requested_latency_ms=50",
+            f"first_data_s={first_data_delay!r}",
+            f"first_nonzero_s={first_nonzero_delay!r}",
+            f"bytes={byte_count}",
+            flush=True,
+        )
+        if first_nonzero_delay is None or first_nonzero_delay > 0.5:
+            raise AssertionError(
+                "Low-latency parec did not deliver nonzero PCM within 500ms"
+            )
+    finally:
+        stop_process(paplay)
+        stop_process(parec)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="avsi-pulse-probe-") as temp:
         root = Path(temp)
@@ -306,6 +352,12 @@ def main():
                 f"first_data_after_resume_s={resumed_first - resume_started if resumed_first is not None else None!r}",
                 f"bytes={resumed_bytes}",
                 flush=True,
+            )
+
+            low_latency_tone = root / "low-latency-stimulus.wav"
+            make_tone(low_latency_tone)
+            probe_low_latency_capture(
+                env, capture_sink, f"{capture_sink}.monitor", low_latency_tone,
             )
 
             # Distinguish an active routed silent stream from an idle monitor.
