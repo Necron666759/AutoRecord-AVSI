@@ -19,6 +19,9 @@ class FakeClock:
     def monotonic(self):
         return self.now
 
+    def monotonic_ns(self):
+        return round(self.now * 1_000_000_000)
+
     def sleep(self, seconds):
         self.now += seconds
 
