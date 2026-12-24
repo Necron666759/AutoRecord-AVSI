@@ -169,7 +169,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
         with unittest.mock.patch.object(helpers["os"], "read", side_effect=lambda _fd, _size: next(chunks, b"")), unittest.mock.patch("builtins.print") as printed:
             helpers["_relay_parec_to_ffmpeg"](FakePipe(), writer, summary, errors, block_bytes=5760)
         emitted = " ".join(str(call) for call in printed.call_args_list)
-        self.assertIn('"read_method": "os.read"', emitted)
+        self.assertIn('"read_method":"os.read"', emitted)
         self.assertIn("parec_first_stdout_data", emitted)
         self.assertEqual(bytes(writer.data), payload)
         self.assertEqual(summary["total_frames"], 960)
