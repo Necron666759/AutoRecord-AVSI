@@ -56,7 +56,7 @@ def load_helpers(path):
         "_wav_audio_frame_count",
         "_wav_audio_duration",
     }
-    optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture", "_audio_timing_event", "_relay_parec_to_ffmpeg", "_wait_for_parec_pulse_stream", "_watch_parec_stdout_readable"}
+    optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture", "_audio_timing_event", "_relay_parec_to_ffmpeg", "_wait_for_parec_pulse_stream", "_watch_parec_stdout_readable", "_parse_parec_pulse_snapshot", "_watch_parec_pulse_state"}
     functions = [
         node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in required | optional
@@ -75,6 +75,7 @@ def load_helpers(path):
         "signal": __import__("signal"),
         "wave": __import__("wave"),
         "json": __import__("json"),
+        "re": __import__("re"),
         "os": __import__("os"),
         "threading": __import__("threading"),
         "_AUDIO_TIMING_PREFIX": "[AVSI_AUDIO_TIMING]",
@@ -108,6 +109,33 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                 self.assertIn("parec_pulse_attach_probe_started", emitted)
                 self.assertIn("parec_pulse_stream_attached", emitted)
                 self.assertIn("source_output_index", emitted)
+
+    def test_parec_pulse_snapshot_identifies_firefox_and_capture_streams(self):
+        path = ROOT / "auto_record_youtube.py"
+        _, helpers, _ = load_helpers(path)
+        output = (
+            'Sink #7\n    Name: auto_record_suno_capture.monitor_parent\n'
+            'Sink #8\n    Name: auto_record_suno_capture\n    State: RUNNING\n'
+            '    Sample Specification: s24le 2ch 96kHz\n'
+            'Sink Input #42\n    Sink: 8\n    State: RUNNING\n'
+            '    Corked: no\n    Buffer Latency: 12000 usec\n'
+            '    application.process.id = "9876"\n'
+            'Source #4\n    Name: auto_record_suno_capture.monitor\n'
+            '    State: RUNNING\n    Latency: 500 usec\n'
+            'Source Output #10\n    Source: 4\n    State: RUNNING\n'
+            '    Corked: no\n    Buffer Latency: 25000 usec\n'
+            '    application.process.id = "4321"\n'
+        )
+        snapshot = helpers["_parse_parec_pulse_snapshot"](
+            output, 4321, "auto_record_suno_capture.monitor",
+        )
+        self.assertEqual(snapshot["monitor_source_index"], 4)
+        self.assertEqual(snapshot["capture_sink_index"], 8)
+        self.assertIn("State: RUNNING", snapshot["monitor_source"])
+        self.assertEqual(snapshot["parec_source_output"]["index"], 10)
+        self.assertIn("Buffer Latency: 25000 usec", snapshot["parec_source_output"]["fields"])
+        self.assertEqual(snapshot["firefox_sink_inputs"][0]["index"], 42)
+        self.assertIn("Corked: no", snapshot["firefox_sink_inputs"][0]["fields"])
 
     def test_linux_parec_stdout_readiness_probe_observes_without_consuming(self):
         import unittest.mock

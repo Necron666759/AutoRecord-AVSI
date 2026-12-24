@@ -838,6 +838,138 @@ def _wait_for_parec_pulse_stream(parec_pid, monitor_source, spawned_ns, timeout=
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         _audio_timing_event("parec_pulse_attach_probe_error", pid=parec_pid, monitor_source=monitor_source, error="{}: {}".format(type(exc).__name__, exc), elapsed_since_spawn_ns=time.monotonic_ns()-spawned_ns)
 
+
+def _parse_parec_pulse_snapshot(output, parec_pid, monitor_source):
+    """Extract only the PulseAudio objects relevant to this capture."""
+    def blocks(header):
+        matches = list(re.finditer(
+            r"(?m)^" + re.escape(header) + r"(\d+)\s*$", output,
+        ))
+        result = []
+        for position, match in enumerate(matches):
+            end = matches[position + 1].start() if position + 1 < len(matches) else len(output)
+            result.append((int(match.group(1)), output[match.end():end].splitlines()))
+        return result
+
+    def fields(lines):
+        prefixes = (
+            "Name:", "State:", "Corked:", "Buffer Latency:", "Sink Latency:",
+            "Source Latency:", "Latency:", "Configured Latency:",
+            "Sample Specification:", "Requested Latency:", "Mute:",
+            "application.name", "application.process.id", "media.name",
+            "device.description:",
+        )
+        return [
+            line.strip() for line in lines
+            if line.strip().startswith(prefixes)
+        ]
+
+    def value(lines, prefix):
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith(prefix):
+                return stripped.partition(":")[2].strip()
+        return None
+
+    sink_name = monitor_source[:-len(".monitor")] if monitor_source.endswith(".monitor") else ""
+    source_index = next(
+        (index for index, lines in blocks("Source #") if value(lines, "Name:") == monitor_source),
+        None,
+    )
+    sink_index = next(
+        (index for index, lines in blocks("Sink #") if value(lines, "Name:") == sink_name),
+        None,
+    )
+
+    source_output = None
+    for index, lines in blocks("Source Output #"):
+        source_value = value(lines, "Source:")
+        pid_value = next(
+            (line.strip().partition("=")[2].strip().strip('"')
+             for line in lines if line.strip().startswith("application.process.id")),
+            None,
+        )
+        try:
+            matches_pid = int(pid_value) == int(parec_pid)
+            matches_source = int(source_value) == source_index
+        except (TypeError, ValueError):
+            matches_pid = matches_source = False
+        if matches_pid and matches_source:
+            source_output = {"index": index, "fields": fields(lines)}
+            break
+
+    sink_inputs = []
+    if sink_index is not None:
+        for index, lines in blocks("Sink Input #"):
+            try:
+                matches_sink = int(value(lines, "Sink:")) == sink_index
+            except (TypeError, ValueError):
+                matches_sink = False
+            if matches_sink:
+                sink_inputs.append({"index": index, "fields": fields(lines)})
+
+    source_lines = next(
+        (lines for index, lines in blocks("Source #") if index == source_index),
+        [],
+    )
+    sink_lines = next(
+        (lines for index, lines in blocks("Sink #") if index == sink_index),
+        [],
+    )
+    return {
+        "monitor_source_index": source_index,
+        "capture_sink_index": sink_index,
+        "monitor_source": fields(source_lines),
+        "capture_sink": fields(sink_lines),
+        "parec_source_output": source_output,
+        "firefox_sink_inputs": sink_inputs,
+    }
+
+
+def _watch_parec_pulse_state(
+    parec_pid, monitor_source, started_ns, first_data_event,
+    timeout=3.0, poll_interval=0.25,
+):
+    """Sample Firefox routing and parec source-output state until first PCM or timeout."""
+    deadline = time.monotonic() + timeout
+    sample_index = 0
+    while True:
+        try:
+            result = subprocess.run(
+                ["pactl", "list"], capture_output=True, text=True,
+                check=True, timeout=1.5,
+            )
+            snapshot = _parse_parec_pulse_snapshot(
+                result.stdout, parec_pid, monitor_source,
+            )
+            _audio_timing_event(
+                "parec_pulse_state_sample",
+                sample_index=sample_index,
+                elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
+                first_pcm_seen=first_data_event.is_set(),
+                **snapshot,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            _audio_timing_event(
+                "parec_pulse_state_sample_error",
+                sample_index=sample_index,
+                elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
+                error="{}: {}".format(type(exc).__name__, exc),
+            )
+        sample_index += 1
+        if first_data_event.is_set():
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _audio_timing_event(
+                "parec_pulse_state_sampling_timeout",
+                timeout_seconds=timeout,
+                sample_count=sample_index,
+                elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
+            )
+            return
+        first_data_event.wait(min(poll_interval, remaining))
+
 def _watch_parec_stdout_readable(parec_stdout, started_ns, timeout=10.0, poll_interval=0.05):
     """Observe pipe readability without consuming bytes or delaying the relay."""
     import select
@@ -875,7 +1007,8 @@ def _watch_parec_stdout_readable(parec_stdout, started_ns, timeout=10.0, poll_in
 
 
 def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: list,
-                           block_bytes: int = _AUDIO_RELAY_BLOCK_BYTES) -> None:
+                           block_bytes: int = _AUDIO_RELAY_BLOCK_BYTES,
+                           first_data_event=None) -> None:
     """Relay PCM without waiting for a full block in Python's buffered pipe reader."""
     started_ns = time.monotonic_ns()
     previous_read_started_ns = previous_read_completed_ns = None
@@ -915,6 +1048,8 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
             if chunk:
                 if first_stdout_ns is None:
                     first_stdout_ns = read_completed_ns
+                    if first_data_event is not None:
+                        first_data_event.set()
                     _audio_timing_event(
                         "parec_first_stdout_data",
                         elapsed_ns=first_stdout_ns-started_ns,
@@ -1149,6 +1284,14 @@ def record_and_save_video(
             name="avsi-parec-pulse-attach-probe", daemon=True,
         )
         parec_attach_probe_thread.start()
+        parec_first_data_event = threading.Event()
+        if sys.platform.startswith("linux"):
+            pulse_state_thread = threading.Thread(
+                target=_watch_parec_pulse_state,
+                args=(parec_proc.pid, monitor_source, audio_capture_start_ns, parec_first_data_event),
+                name="avsi-parec-pulse-state", daemon=True,
+            )
+            pulse_state_thread.start()
         ffmpeg_audio_proc = subprocess.Popen(
             ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav), stdin=subprocess.PIPE,
         )
@@ -1164,7 +1307,7 @@ def record_and_save_video(
             readiness_thread.start()
         audio_relay_thread = threading.Thread(
             target=_relay_parec_to_ffmpeg,
-            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors),
+            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors, _AUDIO_RELAY_BLOCK_BYTES, parec_first_data_event),
             name="avsi-youtube-audio-relay", daemon=True,
         )
         audio_relay_thread.start()
