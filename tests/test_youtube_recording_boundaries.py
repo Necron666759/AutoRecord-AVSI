@@ -56,7 +56,7 @@ def load_helpers(path):
         "_wav_audio_frame_count",
         "_wav_audio_duration",
     }
-    optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture", "_audio_timing_event", "_relay_parec_to_ffmpeg"}
+    optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture", "_audio_timing_event", "_relay_parec_to_ffmpeg", "_wait_for_parec_pulse_stream"}
     functions = [
         node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in required | optional
@@ -89,6 +89,37 @@ def load_helpers(path):
 
 
 class YouTubeRecordingBoundaryTests(unittest.TestCase):
+    def test_parec_pulse_attach_probe_matches_pid_and_monitor_source(self):
+        import types
+        import unittest.mock
+
+        for path in YOUTUBE_SCRIPTS[:2]:
+            with self.subTest(path=path.relative_to(ROOT)):
+                _, helpers, clock = load_helpers(path)
+                helpers["time"].monotonic_ns = lambda: round(clock.monotonic() * 1_000_000_000)
+                outputs = iter([
+                    "Source #4\n    Name: auto_record_suno_capture.monitor\n",
+                    "Source Output #12\n    Source: 4\n    application.process.id = \\\"4321\\\"\n",
+                ])
+                with unittest.mock.patch.object(helpers["subprocess"], "run", side_effect=lambda *a, **k: types.SimpleNamespace(stdout=next(outputs))), unittest.mock.patch("builtins.print") as printed:
+                    helpers["_wait_for_parec_pulse_stream"](4321, "auto_record_suno_capture.monitor", 0)
+                emitted = " ".join(str(call) for call in printed.call_args_list)
+                self.assertIn("parec_pulse_attach_probe_started", emitted)
+                self.assertIn("parec_pulse_stream_attached", emitted)
+                self.assertIn("source_output_index", emitted)
+
+    def test_linux_relay_marks_first_stdout_read_and_first_data(self):
+        import io
+        import unittest.mock
+
+        _, helpers, clock = load_helpers(ROOT / "auto_record_youtube.py")
+        helpers["time"].monotonic_ns = lambda: round(clock.monotonic() * 1_000_000_000)
+        writer = type("Writer", (), {"write": lambda self, data: len(data), "flush": lambda self: None, "close": lambda self: None})()
+        with unittest.mock.patch("builtins.print") as printed:
+            helpers["_relay_parec_to_ffmpeg"](io.BytesIO(bytes(144000)), writer, {}, [])
+        emitted = " ".join(str(call) for call in printed.call_args_list)
+        self.assertIn("parec_stdout_first_read_started", emitted)
+        self.assertIn("parec_first_stdout_data", emitted)
     def test_linux_audio_relay_accounts_for_pcm_blocks_and_ffmpeg_writes(self):
         import io
         import unittest.mock
