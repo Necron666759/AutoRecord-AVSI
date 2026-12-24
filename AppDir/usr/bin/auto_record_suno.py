@@ -2622,6 +2622,7 @@ def record_and_save_track(
     работу всего скрипта."""
     print(f"Автообнаружение трека и выставление playbackRate={args.rate}...")
     info = prime_and_wait_for_playback(session, args.rate)
+    playback_confirmed_ns = time.monotonic_ns()
     _audio_timing_event(
         "player_playback_confirmed",
         title=info.get("title", ""),
@@ -2663,7 +2664,7 @@ def record_and_save_track(
         _audio_timing_event(
             "parec_spawn_requested",
             monitor_source=monitor_source,
-            player_to_spawn_elapsed_ns=None,
+            player_to_spawn_elapsed_ns=time.monotonic_ns() - playback_confirmed_ns,
         )
         parec_proc = subprocess.Popen(
             parec_raw_capture_args(monitor_source),
@@ -2673,6 +2674,7 @@ def record_and_save_track(
             "parec_spawned",
             pid=parec_proc.pid,
             monitor_source=monitor_source,
+            player_to_spawn_elapsed_ns=time.monotonic_ns() - playback_confirmed_ns,
         )
         ffmpeg_proc = subprocess.Popen(
             ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav),
@@ -2682,6 +2684,7 @@ def record_and_save_track(
             "ffmpeg_spawned",
             pid=ffmpeg_proc.pid,
             output=str(raw_wav),
+            player_to_spawn_elapsed_ns=time.monotonic_ns() - playback_confirmed_ns,
         )
         # ffmpeg больше не читает напрямую из stdout parec: между ними стоит
         # поток-ретранслятор (_relay_audio_to_encoder), который непрерывно
