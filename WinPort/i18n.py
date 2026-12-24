@@ -289,6 +289,7 @@ _CONSOLE_EN_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Всего сохранено треков за сессию:", "Total tracks saved in this session:"),
     ("Всего сохранено:", "Total saved:"),
     ("ERROR: видео-запись несовместима с --headless", "ERROR: video recording is incompatible with --headless"),
+    ("WARNING: не удалось определить длительность видео заранее.", "WARNING: Could not determine the video duration in advance."),
     ("WARNING: не удалось определить длительность", "WARNING: could not determine the duration"),
     ("WARNING: не удалось развернуть окно Firefox на весь экран", "WARNING: could not maximize the Firefox window"),
     ("WARNING: название ролика не найдено в метаданных; использую идентификатор видео.", "WARNING: video title not found in metadata; using the video ID."),
