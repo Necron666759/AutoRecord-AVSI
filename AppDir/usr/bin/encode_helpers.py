@@ -127,15 +127,20 @@ def resolve_video_mux_audio_args(
     return _resolve_aac_placeholder(ffmpeg_bin, args), note
 
 
+PAREC_CAPTURE_LATENCY_MS = 50
+
+
 def parec_raw_capture_args(monitor_source: str) -> list[str]:
-    """Аргументы parec для сырого захвата в 96kHz/24bit (см. RAW_CAPTURE_*
-    в format_options.py). Используется вместо старых 44100/s16le."""
+    """Аргументы parec для сырого захвата в 96kHz/24bit с ограниченной
+    целевой задержкой, чтобы PulseAudio/PipeWire не выбирал многосекундный
+    буфер по умолчанию."""
     return [
         "parec",
         f"--device={monitor_source}",
         f"--format={RAW_CAPTURE_PAREC_FORMAT}",
         f"--rate={RAW_CAPTURE_RATE}",
         f"--channels={RAW_CAPTURE_CHANNELS}",
+        f"--latency-msec={PAREC_CAPTURE_LATENCY_MS}",
     ]
 
 
