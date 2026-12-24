@@ -96,6 +96,25 @@ class LockCheckTests(unittest.TestCase):
             self.assertIs(cleanup._autorecord_profile_is_running(self.profile), None)
 
 
+class YoutubeCleanupIntegrationTests(unittest.TestCase):
+    def test_youtube_cleanup_calls_supply_pid_liveness_callback(self):
+        import ast
+
+        source_path = Path(__file__).with_name("auto_record_youtube.py")
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "cleanup_autorecord_firefox_profiles"
+        ]
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertEqual(len(call.args), 1)
+            self.assertIsInstance(call.args[0], ast.Name)
+            self.assertEqual(call.args[0].id, "_autorecord_pid_is_alive")
+
+
 class CleanupDecisionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
