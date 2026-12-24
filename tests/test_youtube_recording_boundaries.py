@@ -149,6 +149,31 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
         self.assertEqual(snapshot["firefox_sink_inputs"][0]["index"], 42)
         self.assertIn("Corked: no", snapshot["firefox_sink_inputs"][0]["fields"])
 
+    def test_parec_pulse_snapshot_finds_firefox_streams_on_other_sinks(self):
+        path = ROOT / "auto_record_youtube.py"
+        _, helpers, _ = load_helpers(path)
+        output = (
+            'Sink #2\n    Name: system_default\n    State: RUNNING\n'
+            'Sink #8\n    Name: auto_record_suno_capture\n    State: RUNNING\n'
+            'Source #4\n    Name: auto_record_suno_capture.monitor\n    State: RUNNING\n'
+            'Source Output #10\n    Source: 4\n    State: RUNNING\n'
+            '    application.process.id = "4321"\n'
+            'Sink Input #77\n    Sink: 2\n    State: RUNNING\n'
+            '    Corked: no\n    Buffer Latency: 18000 usec\n'
+            '    application.name = "Firefox"\n'
+            '    application.process.id = "9876"\n'
+            '    media.name = "YouTube audio"\n'
+        )
+        snapshot = helpers["_parse_parec_pulse_snapshot"](
+            output, 4321, "auto_record_suno_capture.monitor",
+            firefox_pids={9876},
+        )
+        self.assertEqual(len(snapshot["firefox_sink_inputs"]), 1)
+        self.assertEqual(snapshot["firefox_sink_inputs"][0]["index"], 77)
+        self.assertEqual(snapshot["firefox_sink_inputs"][0]["sink"], 2)
+        self.assertEqual(snapshot["firefox_sink_inputs"][0]["sink_name"], "system_default")
+        self.assertIn("media.name = \\"YouTube audio\\"", snapshot["firefox_sink_inputs"][0]["fields"])
+
     def test_linux_parec_stdout_readiness_probe_observes_without_consuming(self):
         import unittest.mock
 
