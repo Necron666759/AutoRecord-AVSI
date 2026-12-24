@@ -750,6 +750,112 @@ def wait_for_video_end(
 # Запись одного ролика
 # --------------------------------------------------------------------------
 
+_AUDIO_TIMING_PREFIX = "[AVSI_AUDIO_TIMING]"
+_AUDIO_SAMPLE_RATE = 96000
+_AUDIO_CHANNELS = 2
+_AUDIO_SAMPLE_WIDTH = 3
+_AUDIO_FRAME_SIZE = _AUDIO_CHANNELS * _AUDIO_SAMPLE_WIDTH
+_AUDIO_RELAY_BLOCK_MS = 250
+_AUDIO_RELAY_BLOCK_BYTES = _AUDIO_SAMPLE_RATE * _AUDIO_RELAY_BLOCK_MS // 1000 * _AUDIO_FRAME_SIZE
+_AUDIO_TIMING_LOG_LOCK = threading.Lock()
+
+
+def _audio_timing_event(event: str, **fields) -> dict:
+    record = {"event": event, "monotonic_ns": time.monotonic_ns(), **fields}
+    with _AUDIO_TIMING_LOG_LOCK:
+        print(_AUDIO_TIMING_PREFIX + " " + json.dumps(
+            record, ensure_ascii=False, separators=(",", ":"), default=str,
+        ), flush=True)
+    return record
+
+
+def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: list,
+                           block_bytes: int = _AUDIO_RELAY_BLOCK_BYTES) -> None:
+    """Relay PCM while recording block cadence and FFmpeg pipe-write timings."""
+    started_ns = time.monotonic_ns()
+    previous_read_started_ns = previous_read_completed_ns = None
+    total_frames = total_bytes = blocks = zero_blocks = nonzero_blocks = 0
+    first_pcm_ns = first_nonzero_ns = first_write_ns = None
+    max_read_ns = max_write_ns = max_interval_ns = max_gap_ns = 0
+    read_error = None
+    try:
+        while True:
+            read_started_ns = time.monotonic_ns()
+            pcm = parec_stdout.read(block_bytes)
+            read_completed_ns = time.monotonic_ns()
+            if not pcm:
+                break
+            if len(pcm) % _AUDIO_FRAME_SIZE:
+                raise RuntimeError("PCM byte count is not frame-aligned: {}".format(len(pcm)))
+            frames = len(pcm) // _AUDIO_FRAME_SIZE
+            zero_block = not any(pcm)
+            read_interval_ns = read_started_ns - previous_read_started_ns if previous_read_started_ns is not None else None
+            between_read_gap_ns = read_started_ns - previous_read_completed_ns if previous_read_completed_ns is not None else None
+            if first_pcm_ns is None:
+                first_pcm_ns = read_completed_ns
+                _audio_timing_event("parec_first_pcm_block", elapsed_ns=first_pcm_ns-started_ns, bytes=len(pcm), frames=frames)
+            if zero_block:
+                zero_blocks += 1
+            else:
+                nonzero_blocks += 1
+                if first_nonzero_ns is None:
+                    first_nonzero_ns = read_completed_ns
+                    _audio_timing_event("parec_first_nonzero_pcm_block", elapsed_ns=first_nonzero_ns-started_ns, sequence=blocks, frames=frames)
+            write_started_ns = time.monotonic_ns()
+            written = ffmpeg_stdin.write(pcm)
+            ffmpeg_stdin.flush()
+            write_completed_ns = time.monotonic_ns()
+            write_ns = write_completed_ns - write_started_ns
+            if written != len(pcm):
+                raise RuntimeError("Short FFmpeg stdin write: {} of {} bytes".format(written, len(pcm)))
+            if first_write_ns is None:
+                first_write_ns = write_completed_ns
+                _audio_timing_event("ffmpeg_first_write_completed", elapsed_ns=first_write_ns-started_ns, bytes=written, frames=frames)
+            _audio_timing_event(
+                "pcm_block", sequence=blocks, first_frame=total_frames, frame_count=frames,
+                bytes=len(pcm), read_duration_ns=read_completed_ns-read_started_ns,
+                read_start_interval_ns=read_interval_ns, between_read_gap_ns=between_read_gap_ns,
+                ffmpeg_write_duration_ns=write_ns, zero_pcm_block=zero_block,
+                cumulative_frames=total_frames+frames,
+            )
+            blocks += 1
+            total_frames += frames
+            total_bytes += len(pcm)
+            max_read_ns = max(max_read_ns, read_completed_ns-read_started_ns)
+            max_write_ns = max(max_write_ns, write_ns)
+            if read_interval_ns is not None:
+                max_interval_ns = max(max_interval_ns, read_interval_ns)
+            if between_read_gap_ns is not None:
+                max_gap_ns = max(max_gap_ns, between_read_gap_ns)
+            previous_read_started_ns, previous_read_completed_ns = read_started_ns, read_completed_ns
+    except (BrokenPipeError, OSError, RuntimeError) as exc:
+        read_error = "{}: {}".format(type(exc).__name__, exc)
+        errors.append(exc)
+        _audio_timing_event("audio_relay_error", error=read_error)
+    finally:
+        try:
+            ffmpeg_stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        finished_ns = time.monotonic_ns()
+        audio_ns = round(total_frames * 1_000_000_000 / _AUDIO_SAMPLE_RATE)
+        summary.update({
+            "blocks": blocks, "total_bytes": total_bytes, "total_frames": total_frames,
+            "sample_rate": _AUDIO_SAMPLE_RATE, "channels": _AUDIO_CHANNELS,
+            "sample_width_bytes": _AUDIO_SAMPLE_WIDTH, "frame_size_bytes": _AUDIO_FRAME_SIZE,
+            "captured_audio_duration_ns": audio_ns, "relay_wall_duration_ns": finished_ns-started_ns,
+            "wall_minus_audio_duration_ns": finished_ns-started_ns-audio_ns,
+            "zero_pcm_blocks": zero_blocks, "nonzero_pcm_blocks": nonzero_blocks,
+            "first_pcm_elapsed_ns": first_pcm_ns-started_ns if first_pcm_ns is not None else None,
+            "first_nonzero_pcm_elapsed_ns": first_nonzero_ns-started_ns if first_nonzero_ns is not None else None,
+            "first_ffmpeg_write_elapsed_ns": first_write_ns-started_ns if first_write_ns is not None else None,
+            "max_read_duration_ns": max_read_ns, "max_ffmpeg_write_duration_ns": max_write_ns,
+            "max_read_start_interval_ns": max_interval_ns, "max_between_read_gap_ns": max_gap_ns,
+            "read_error": read_error,
+        })
+        _audio_timing_event("audio_relay_summary", **summary)
+
+
 def _wav_audio_frame_count(path):
     """Return decoded PCM frame count; a WAV header alone is not audio."""
     try:
@@ -827,11 +933,38 @@ def record_and_save_video(
     capture_error = None
 
     parec_proc = ffmpeg_audio_proc = ffmpeg_video_proc = None
+    audio_relay_thread = None
+    audio_relay_summary = {}
+    audio_relay_errors = []
     try:
-        # --- аудио: сырой захват в 96kHz/24bit, без гейтинга пауз (см. шапку) ---
-        parec_proc = subprocess.Popen(parec_raw_capture_args(monitor_source), stdout=subprocess.PIPE)
-        ffmpeg_audio_proc = subprocess.Popen(ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav), stdin=parec_proc.stdout)
-        parec_proc.stdout.close()  # чтобы SIGPIPE корректно доходил при завершении ffmpeg
+        audio_capture_start_ns = time.monotonic_ns()
+        _audio_timing_event(
+            "video_detected", video_id=info.get("videoId"), src=info.get("src"),
+            current_time=info.get("currentTime"), duration=info.get("duration"),
+            ready_state=info.get("readyState"), paused=info.get("paused"),
+            browser_perf_ms=info.get("browserPerfNowMs"), monitor_source=monitor_source,
+            audio_format="s24le", sample_rate=_AUDIO_SAMPLE_RATE, channels=_AUDIO_CHANNELS,
+        )
+        parec_command = parec_raw_capture_args(monitor_source)
+        parec_proc = subprocess.Popen(parec_command, stdout=subprocess.PIPE)
+        _audio_timing_event("parec_spawned", pid=parec_proc.pid,
+            elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
+            monitor_source=monitor_source, command=parec_command)
+        ffmpeg_audio_proc = subprocess.Popen(
+            ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav), stdin=subprocess.PIPE,
+        )
+        _audio_timing_event("ffmpeg_spawned", pid=ffmpeg_audio_proc.pid,
+            elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
+            output=str(raw_wav))
+        audio_relay_thread = threading.Thread(
+            target=_relay_parec_to_ffmpeg,
+            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors),
+            name="avsi-youtube-audio-relay", daemon=True,
+        )
+        audio_relay_thread.start()
+        _audio_timing_event("audio_relay_started",
+            elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
+            block_ms=_AUDIO_RELAY_BLOCK_MS)
 
         detected_at = float(info.get("currentTime") or 0.0)
         print(f"YouTube currentTime при обнаружении: {detected_at:.3f}s")
