@@ -843,7 +843,7 @@ def _parse_parec_pulse_snapshot(output, parec_pid, monitor_source):
     """Extract only the PulseAudio objects relevant to this capture."""
     def blocks(header):
         matches = list(re.finditer(
-            r"(?m)^" + re.escape(header) + r"(\\d+)\\s*$", output,
+            r"(?m)^" + re.escape(header) + r"(\d+)\s*$", output,
         ))
         result = []
         for position, match in enumerate(matches):
