@@ -837,6 +837,42 @@ def _wait_for_parec_pulse_stream(parec_pid, monitor_source, spawned_ns, timeout=
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         _audio_timing_event("parec_pulse_attach_probe_error", pid=parec_pid, monitor_source=monitor_source, error="{}: {}".format(type(exc).__name__, exc), elapsed_since_spawn_ns=time.monotonic_ns()-spawned_ns)
 
+def _watch_parec_stdout_readable(parec_stdout, started_ns, timeout=10.0, poll_interval=0.05):
+    """Observe pipe readability without consuming bytes or delaying the relay."""
+    import select
+
+    probe_started_ns = time.monotonic_ns()
+    _audio_timing_event(
+        "parec_stdout_readiness_probe_started",
+        elapsed_since_relay_start_ns=probe_started_ns-started_ns,
+    )
+    try:
+        fd = parec_stdout.fileno()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            remaining = max(0.0, deadline - time.monotonic())
+            readable, _, _ = select.select([fd], [], [], min(poll_interval, remaining))
+            if readable:
+                ready_ns = time.monotonic_ns()
+                _audio_timing_event(
+                    "parec_stdout_pipe_readable",
+                    elapsed_since_relay_start_ns=ready_ns-started_ns,
+                    elapsed_since_probe_start_ns=ready_ns-probe_started_ns,
+                )
+                return
+        _audio_timing_event(
+            "parec_stdout_readiness_timeout",
+            timeout_seconds=timeout,
+            elapsed_since_relay_start_ns=time.monotonic_ns()-started_ns,
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        _audio_timing_event(
+            "parec_stdout_readiness_probe_error",
+            error="{}: {}".format(type(exc).__name__, exc),
+            elapsed_since_relay_start_ns=time.monotonic_ns()-started_ns,
+        )
+
+
 def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: list,
                            block_bytes: int = _AUDIO_RELAY_BLOCK_BYTES) -> None:
     """Relay PCM while recording block cadence and FFmpeg pipe-write timings."""
@@ -1052,6 +1088,13 @@ def record_and_save_video(
         _audio_timing_event("ffmpeg_spawned", pid=ffmpeg_audio_proc.pid,
             elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
             output=str(raw_wav))
+        if sys.platform.startswith("linux"):
+            readiness_thread = threading.Thread(
+                target=_watch_parec_stdout_readable,
+                args=(parec_proc.stdout, time.monotonic_ns()),
+                name="avsi-parec-stdout-readiness", daemon=True,
+            )
+            readiness_thread.start()
         audio_relay_thread = threading.Thread(
             target=_relay_parec_to_ffmpeg,
             args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors),
