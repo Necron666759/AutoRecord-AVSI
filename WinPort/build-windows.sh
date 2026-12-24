@@ -461,6 +461,8 @@ VIAddVersionKey "ProductName" "${APP_DISPLAY_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
+VIAddVersionKey "FileDescription" "${APP_DISPLAY_NAME}"
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Necron666759"
 
 !define MUI_ABORTWARNING
 
