@@ -22,16 +22,24 @@ def run(command, env, *, timeout=10, check=True):
     )
 
 
-def wait_for_server(env, timeout=10.0):
+def wait_for_server(env, daemon, log_path, timeout=10.0):
     deadline = time.monotonic() + timeout
     last_error = ""
     while time.monotonic() < deadline:
+        if daemon.poll() is not None:
+            raise RuntimeError(
+                f"PulseAudio exited with {daemon.returncode}: "
+                f"{log_path.read_text(errors='replace')}"
+            )
         result = run(["pactl", "info"], env, check=False)
         if result.returncode == 0:
             return
         last_error = result.stderr.strip()
         time.sleep(0.1)
-    raise RuntimeError(f"PulseAudio server did not become ready: {last_error}")
+    raise RuntimeError(
+        f"PulseAudio server did not become ready: {last_error}\n"
+        f"Daemon log:\n{log_path.read_text(errors='replace')}"
+    )
 
 
 def make_tone(path: Path, duration=1.5, rate=48000):
@@ -80,21 +88,17 @@ def main():
         env["PULSE_SERVER"] = f"unix:{pulse_runtime / 'native'}"
 
         log_path = root / "pulseaudio.log"
-        daemon = run([
-            "pulseaudio", "--start", "--exit-idle-time=-1",
-            f"--log-target=file:{log_path}",
-        ], env, timeout=10, check=False)
-        if daemon.returncode != 0:
-            raise RuntimeError(
-                "Could not start isolated PulseAudio: "
-                f"{daemon.stderr.strip()} {daemon.stdout.strip()}"
-            )
+        daemon_log = log_path.open("w", encoding="utf-8")
+        daemon = subprocess.Popen([
+            "pulseaudio", "--daemonize=no", "--exit-idle-time=-1",
+            "--use-pid-file=no", "--log-target=stderr",
+        ], env=env, stdout=daemon_log, stderr=subprocess.STDOUT, start_new_session=True)
 
         parec = None
         paplay = None
         module_ids = []
         try:
-            wait_for_server(env)
+            wait_for_server(env, daemon, log_path)
             capture_sink = "avsi_probe_capture"
             output_sink = "avsi_probe_output"
             module_ids.append(run([
@@ -134,6 +138,7 @@ def main():
                 f"first_data_s={idle_elapsed!r}",
                 f"nonzero_before_playback={idle_nonzero is not None}",
                 f"bytes={idle_bytes}",
+                flush=True,
             )
 
             tone = root / "stimulus.wav"
@@ -162,6 +167,7 @@ def main():
                 f"first_data_after_paplay_s={first_data_after_play!r}",
                 f"first_nonzero_after_paplay_s={first_nonzero_after_play!r}",
                 f"captured_bytes={captured_bytes}",
+                flush=True,
             )
             if first_nonzero_after_play is None:
                 raise AssertionError(
@@ -182,6 +188,14 @@ def main():
                 if module_id:
                     run(["pactl", "unload-module", module_id], env, check=False)
             run(["pulseaudio", "-k"], env, check=False)
+            if daemon.poll() is None:
+                daemon.terminate()
+                try:
+                    daemon.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    daemon.kill()
+                    daemon.wait(timeout=2)
+            daemon_log.close()
 
 
 if __name__ == "__main__":
