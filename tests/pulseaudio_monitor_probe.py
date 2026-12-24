@@ -52,7 +52,7 @@ class PulseKeepalive:
         spec = SampleSpec(format=3, rate=44100, channels=2)  # PA_SAMPLE_S16LE
         error = ctypes.c_int(0)
         self.handle = self.lib.pa_simple_new(
-            None, b"auto_record_suno", 0, sink_name.encode("utf-8"),
+            None, b"auto_record_suno", 1, sink_name.encode("utf-8"),
             b"keepalive-silence", ctypes.byref(spec), None, None,
             ctypes.byref(error),
         )
