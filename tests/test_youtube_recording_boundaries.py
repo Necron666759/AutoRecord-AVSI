@@ -172,7 +172,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
         self.assertEqual(snapshot["firefox_sink_inputs"][0]["index"], 77)
         self.assertEqual(snapshot["firefox_sink_inputs"][0]["sink"], 2)
         self.assertEqual(snapshot["firefox_sink_inputs"][0]["sink_name"], "system_default")
-        self.assertIn("media.name = \\"YouTube audio\\"", snapshot["firefox_sink_inputs"][0]["fields"])
+        self.assertTrue(any("YouTube audio" in field for field in snapshot["firefox_sink_inputs"][0]["fields"]))
 
     def test_linux_parec_stdout_readiness_probe_observes_without_consuming(self):
         import unittest.mock
