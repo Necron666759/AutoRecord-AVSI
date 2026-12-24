@@ -108,6 +108,7 @@ from encode_helpers import (
     resolve_video_mux_audio_args,
 )
 from screen_capture import start_video_capture
+from pipewire_diagnostics import collect_pipewire_snapshot
 
 
 # --------------------------------------------------------------------------
@@ -986,6 +987,19 @@ def _watch_parec_pulse_state(
                 firefox_root_pid=firefox_root_pid,
                 **snapshot,
             )
+            if sys.platform.startswith("linux"):
+                pipewire_snapshot = collect_pipewire_snapshot(
+                    firefox_pids=firefox_pids,
+                    monitor_source=monitor_source,
+                    timeout=0.2,
+                )
+                _audio_timing_event(
+                    "pipewire_graph_sample",
+                    sample_index=sample_index,
+                    elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
+                    first_pcm_seen=first_data_event.is_set(),
+                    **pipewire_snapshot,
+                )
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             _audio_timing_event(
                 "parec_pulse_state_sample_error",
