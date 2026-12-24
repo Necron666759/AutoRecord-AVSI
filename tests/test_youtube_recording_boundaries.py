@@ -75,6 +75,7 @@ def load_helpers(path):
         "signal": __import__("signal"),
         "wave": __import__("wave"),
         "json": __import__("json"),
+        "os": __import__("os"),
         "threading": __import__("threading"),
         "_AUDIO_TIMING_PREFIX": "[AVSI_AUDIO_TIMING]",
         "_AUDIO_TIMING_LOG_LOCK": __import__("threading").Lock(),
@@ -141,6 +142,41 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
         emitted = " ".join(str(call) for call in printed.call_args_list)
         self.assertIn("parec_stdout_first_read_started", emitted)
         self.assertIn("parec_first_stdout_data", emitted)
+    def test_linux_relay_reads_available_pipe_bytes_without_waiting_for_full_block(self):
+        import unittest.mock
+
+        _, helpers, clock = load_helpers(ROOT / "auto_record_youtube.py")
+        helpers["time"].monotonic_ns = lambda: round(clock.monotonic() * 1_000_000_000)
+        payload = bytes([1, 0, 0, 0, 0, 0]) * 960
+        chunks = iter([payload[:1200], payload[1200:]])
+        class FakePipe:
+            def fileno(self):
+                return 77
+        class Writer:
+            def __init__(self):
+                self.data = bytearray()
+                self.closed = False
+            def write(self, data):
+                self.data.extend(data)
+                return len(data)
+            def flush(self):
+                pass
+            def close(self):
+                self.closed = True
+        writer = Writer()
+        summary = {}
+        errors = []
+        with unittest.mock.patch.object(helpers["os"], "read", side_effect=lambda _fd, _size: next(chunks, b"")), unittest.mock.patch("builtins.print") as printed:
+            helpers["_relay_parec_to_ffmpeg"](FakePipe(), writer, summary, errors, block_bytes=5760)
+        emitted = " ".join(str(call) for call in printed.call_args_list)
+        self.assertIn('"read_method": "os.read"', emitted)
+        self.assertIn("parec_first_stdout_data", emitted)
+        self.assertEqual(bytes(writer.data), payload)
+        self.assertEqual(summary["total_frames"], 960)
+        self.assertEqual(summary["first_stdout_data_elapsed_ns"], 0)
+        self.assertFalse(errors)
+        self.assertTrue(writer.closed)
+
     def test_linux_audio_relay_accounts_for_pcm_blocks_and_ffmpeg_writes(self):
         import io
         import unittest.mock
