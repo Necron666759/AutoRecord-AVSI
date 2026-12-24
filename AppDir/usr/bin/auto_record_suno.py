@@ -94,21 +94,6 @@ from encode_helpers import (
 )
 
 
-def _audio_timing_event(event: str, **details) -> None:
-    """Emit a machine-readable monotonic timestamp for audio-path diagnostics."""
-    record = {
-        "event": event,
-        "wall_time_ns": time.time_ns(),
-        "monotonic_ns": time.monotonic_ns(),
-        **details,
-    }
-    print(
-        "[AVSI_AUDIO_TIMING] " + json.dumps(record, ensure_ascii=False, sort_keys=True),
-        file=sys.stderr,
-        flush=True,
-    )
-
-
 GECKODRIVER_CACHE_DIR = Path.home() / ".cache" / "auto_record_suno" / "geckodriver"
 FFMPEG_CACHE_DIR = Path.home() / ".cache" / "auto_record_suno" / "ffmpeg"
 
@@ -1301,12 +1286,6 @@ class FirefoxAudioIsolator:
     def start(self) -> str:
         """Настраивает изоляцию, возвращает monitor-источник для parec
         (monitor нашего null-sink'а, НЕ системный default sink!)."""
-        setup_started_ns = time.monotonic_ns()
-        _audio_timing_event(
-            "isolation_setup_started",
-            firefox_pid=self.firefox_root_pid,
-            null_sink_name=self.null_sink_name,
-        )
         try:
             self.original_default_sink = get_default_sink_name()
         except Exception:
@@ -1316,11 +1295,6 @@ class FirefoxAudioIsolator:
             "module-null-sink",
             f"sink_name={self.null_sink_name}",
             "sink_properties=device.description=AutoRecordSunoCapture",
-        )
-        _audio_timing_event(
-            "null_sink_module_loaded",
-            module_id=self._null_sink_module,
-            elapsed_ns=time.monotonic_ns() - setup_started_ns,
         )
         if self._null_sink_module is None:
             raise RuntimeError(
@@ -1338,12 +1312,6 @@ class FirefoxAudioIsolator:
                 break
             time.sleep(0.1)
 
-        _audio_timing_event(
-            "null_sink_ready",
-            ready=self.null_sink_index is not None,
-            sink_index=self.null_sink_index,
-            elapsed_ns=time.monotonic_ns() - setup_started_ns,
-        )
 
         if self.original_default_sink:
             self._loopback_module = pactl_load_module(
@@ -1351,14 +1319,6 @@ class FirefoxAudioIsolator:
                 f"source={self.null_sink_name}.monitor",
                 f"sink={self.original_default_sink}",
                 "latency_msec=20",
-            )
-            _audio_timing_event(
-                "loopback_setup_completed",
-                loaded=self._loopback_module is not None,
-                module_id=self._loopback_module,
-                source=f"{self.null_sink_name}.monitor",
-                sink=self.original_default_sink,
-                elapsed_ns=time.monotonic_ns() - setup_started_ns,
             )
             if self._loopback_module is None:
                 print(
@@ -1376,7 +1336,6 @@ class FirefoxAudioIsolator:
                 file=sys.stderr,
             )
 
-        self._router_started_ns = time.monotonic_ns()
         self._thread = threading.Thread(target=self._router_loop, daemon=True)
         self._thread.start()
         # Дать роутеру хотя бы один цикл, чтобы перенести уже существующие
@@ -1386,23 +1345,11 @@ class FirefoxAudioIsolator:
         return f"{self.null_sink_name}.monitor"
 
     def _router_loop(self) -> None:
-        first_pass = True
         while not self._stop_event.is_set():
             try:
                 self._route_once()
-            except Exception as exc:
-                if first_pass:
-                    _audio_timing_event(
-                        "router_first_pass_failed",
-                        error=f"{type(exc).__name__}: {exc}",
-                    )
-            finally:
-                if first_pass:
-                    _audio_timing_event(
-                        "router_first_pass_completed",
-                        elapsed_ns=time.monotonic_ns() - self._router_started_ns,
-                    )
-                    first_pass = False
+            except Exception:
+                pass
             self._stop_event.wait(self.poll_interval)
 
     def _route_once(self) -> None:
@@ -2246,80 +2193,21 @@ def _relay_audio_to_encoder(
     фреймов.
     """
     remainder = b""
-    chunks_read = 0
-    bytes_read = 0
-    bytes_written = 0
-    first_pcm_reported = False
-    first_nonzero_pcm_reported = False
-    first_ffmpeg_write_reported = False
-    relay_started_ns = time.monotonic_ns()
     try:
         while not stop_event.is_set():
             chunk = parec_stdout.read(chunk_size)
             if not chunk:
                 break  # parec завершился (например, его terminate() уже вызвали)
-            chunks_read += 1
-            bytes_read += len(chunk)
-            if not first_pcm_reported:
-                _audio_timing_event(
-                    "parec_first_pcm_block",
-                    bytes=len(chunk),
-                    chunk_index=chunks_read,
-                    elapsed_ns=time.monotonic_ns() - relay_started_ns,
-                    gate_open=gate.is_open(),
-                )
-                first_pcm_reported = True
 
             data = remainder + chunk
             usable_len = (len(data) // frame_size) * frame_size
             usable, remainder = data[:usable_len], data[usable_len:]
             if usable and gate.is_open():
-                if not first_nonzero_pcm_reported and any(usable):
-                    _audio_timing_event(
-                        "parec_first_nonzero_pcm_block",
-                        bytes=len(usable),
-                        chunk_index=chunks_read,
-                        elapsed_ns=time.monotonic_ns() - relay_started_ns,
-                    )
-                    first_nonzero_pcm_reported = True
                 try:
-                    if not first_ffmpeg_write_reported:
-                        _audio_timing_event(
-                            "ffmpeg_first_write_started",
-                            bytes=len(usable),
-                            chunk_index=chunks_read,
-                            elapsed_ns=time.monotonic_ns() - relay_started_ns,
-                        )
                     ffmpeg_stdin.write(usable)
-                    bytes_written += len(usable)
-                    if not first_ffmpeg_write_reported:
-                        _audio_timing_event(
-                            "ffmpeg_first_write_completed",
-                            bytes=len(usable),
-                            chunk_index=chunks_read,
-                            elapsed_ns=time.monotonic_ns() - relay_started_ns,
-                        )
-                        first_ffmpeg_write_reported = True
-                except (BrokenPipeError, OSError) as exc:
-                    _audio_timing_event(
-                        "ffmpeg_write_failed",
-                        error=f"{type(exc).__name__}: {exc}",
-                        bytes_read=bytes_read,
-                        bytes_written=bytes_written,
-                    )
+                except (BrokenPipeError, OSError):
                     break
     finally:
-        _audio_timing_event(
-            "audio_relay_summary",
-            chunks_read=chunks_read,
-            bytes_read=bytes_read,
-            bytes_written=bytes_written,
-            trailing_incomplete_frame_bytes=len(remainder),
-            first_pcm_seen=first_pcm_reported,
-            first_nonzero_pcm_seen=first_nonzero_pcm_reported,
-            first_ffmpeg_write_seen=first_ffmpeg_write_reported,
-            elapsed_ns=time.monotonic_ns() - relay_started_ns,
-        )
         try:
             ffmpeg_stdin.close()
         except Exception:
@@ -2622,14 +2510,6 @@ def record_and_save_track(
     работу всего скрипта."""
     print(f"Автообнаружение трека и выставление playbackRate={args.rate}...")
     info = prime_and_wait_for_playback(session, args.rate)
-    playback_confirmed_ns = time.monotonic_ns()
-    _audio_timing_event(
-        "player_playback_confirmed",
-        title=info.get("title", ""),
-        player_current_time=info.get("currentTime"),
-        playback_rate=args.rate,
-        track_src=info.get("src", ""),
-    )
 
     out_suffix = output_suffix_for_container(args.container)
     out_name = args.out_name or sanitize_filename(info.get("title", ""))
@@ -2661,30 +2541,13 @@ def record_and_save_track(
     # поэтому вентиль записи открыт с самого начала.
     gate = RecordingGate(initially_open=True)
     try:
-        _audio_timing_event(
-            "parec_spawn_requested",
-            monitor_source=monitor_source,
-            player_to_spawn_elapsed_ns=time.monotonic_ns() - playback_confirmed_ns,
-        )
         parec_proc = subprocess.Popen(
             parec_raw_capture_args(monitor_source),
             stdout=subprocess.PIPE,
         )
-        _audio_timing_event(
-            "parec_spawned",
-            pid=parec_proc.pid,
-            monitor_source=monitor_source,
-            player_to_spawn_elapsed_ns=time.monotonic_ns() - playback_confirmed_ns,
-        )
         ffmpeg_proc = subprocess.Popen(
             ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav),
             stdin=subprocess.PIPE,
-        )
-        _audio_timing_event(
-            "ffmpeg_spawned",
-            pid=ffmpeg_proc.pid,
-            output=str(raw_wav),
-            player_to_spawn_elapsed_ns=time.monotonic_ns() - playback_confirmed_ns,
         )
         # ffmpeg больше не читает напрямую из stdout parec: между ними стоит
         # поток-ретранслятор (_relay_audio_to_encoder), который непрерывно
@@ -2904,11 +2767,6 @@ def main() -> int:
     print(f"Захват изолирован: {monitor_source} (только firefox-bin pid={session.firefox_pid} и его потомки)")
 
     keepalive_proc = start_silence_keepalive(audio_isolator.null_sink_name)
-    _audio_timing_event(
-        "silence_keepalive_started",
-        started=keepalive_proc is not None,
-        sink_name=audio_isolator.null_sink_name,
-    )
     if keepalive_proc is not None:
         print(f"Держу виртуальный sink активным во время пауз (sink: {audio_isolator.null_sink_name}).")
 
