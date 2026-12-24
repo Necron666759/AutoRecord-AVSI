@@ -91,6 +91,18 @@ def load_helpers(path):
 
 
 class YouTubeRecordingBoundaryTests(unittest.TestCase):
+    def test_linux_pulse_snapshot_helpers_have_regex_dependency_imported(self):
+        for path in YOUTUBE_SCRIPTS[:2]:
+            with self.subTest(path=path.relative_to(ROOT)):
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                imported_names = {
+                    alias.name
+                    for node in tree.body
+                    if isinstance(node, ast.Import)
+                    for alias in node.names
+                }
+                self.assertIn("re", imported_names)
+
     def test_parec_pulse_attach_probe_matches_pid_and_monitor_source(self):
         import types
         import unittest.mock
