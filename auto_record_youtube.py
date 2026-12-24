@@ -1097,12 +1097,6 @@ def record_and_save_video(
         _audio_timing_event("ffmpeg_spawned", pid=ffmpeg_audio_proc.pid,
             elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
             output=str(raw_wav))
-        audio_relay_thread = threading.Thread(
-            target=_relay_parec_to_ffmpeg,
-            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors),
-            name="avsi-youtube-audio-relay", daemon=True,
-        )
-        audio_relay_thread.start()
         if sys.platform.startswith("linux"):
             readiness_thread = threading.Thread(
                 target=_watch_parec_stdout_readable,
@@ -1110,6 +1104,12 @@ def record_and_save_video(
                 name="avsi-parec-stdout-readiness", daemon=True,
             )
             readiness_thread.start()
+        audio_relay_thread = threading.Thread(
+            target=_relay_parec_to_ffmpeg,
+            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors),
+            name="avsi-youtube-audio-relay", daemon=True,
+        )
+        audio_relay_thread.start()
         _audio_timing_event("audio_relay_started",
             elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
             block_ms=_AUDIO_RELAY_BLOCK_MS)
