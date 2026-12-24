@@ -249,11 +249,52 @@ def main():
                 f"pulse_fields={keepalive_fields}",
                 flush=True,
             )
+            sink_listing = run(["pactl", "list", "sinks"], env).stdout
+            source_listing = run(["pactl", "list", "sources"], env).stdout
+            capture_sink_block = next(
+                (block for block in re.split(r"(?=Sink #)", sink_listing)
+                 if f"Name: {capture_sink}" in block),
+                "",
+            )
+            monitor_source_block = next(
+                (block for block in re.split(r"(?=Source #)", source_listing)
+                 if f"Name: {source}" in block),
+                "",
+            )
+            sink_state = next(
+                (line.strip() for line in capture_sink_block.splitlines()
+                 if line.strip().startswith("State:")),
+                None,
+            )
+            source_state = next(
+                (line.strip() for line in monitor_source_block.splitlines()
+                 if line.strip().startswith("State:")),
+                None,
+            )
+            print(
+                "PulseAudio idle object states:",
+                f"sink={sink_state!r}",
+                f"monitor_source={source_state!r}",
+                flush=True,
+            )
             print(
                 "AVSI keepalive monitor readiness:",
                 f"first_data_s={idle_elapsed!r}",
                 f"nonzero_before_playback={idle_nonzero is not None}",
                 f"bytes={idle_bytes}",
+                flush=True,
+            )
+
+            # Check whether a suspended virtual sink explains the missing idle PCM.
+            resume_started = time.monotonic()
+            run(["pactl", "suspend-sink", capture_sink, "0"], env)
+            resumed_first, resumed_nonzero, resumed_bytes = read_until_nonzero(
+                parec.stdout, timeout=0.5,
+            )
+            print(
+                "Explicit sink resume:",
+                f"first_data_after_resume_s={resumed_first - resume_started if resumed_first is not None else None!r}",
+                f"bytes={resumed_bytes}",
                 flush=True,
             )
 
