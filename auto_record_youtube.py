@@ -851,20 +851,13 @@ def _wait_for_parec_pulse_stream(parec_pid, monitor_source, spawned_ns, timeout=
 def _parse_parec_pulse_snapshot(output, parec_pid, monitor_source):
     """Extract only the PulseAudio objects relevant to this capture."""
     def blocks(header):
+        matches = list(re.finditer(
+            r"(?m)^" + re.escape(header) + r"(\\d+)\\s*$", output,
+        ))
         result = []
-        marker = "\n" + header
-        for raw in output.split(marker):
-            lines = raw.splitlines()
-            if not lines:
-                continue
-            first = lines[0].strip()
-            if not first.startswith(header):
-                continue
-            try:
-                index = int(first.partition("#")[2].split()[0])
-            except (IndexError, ValueError):
-                continue
-            result.append((index, lines[1:]))
+        for position, match in enumerate(matches):
+            end = matches[position + 1].start() if position + 1 < len(matches) else len(output)
+            result.append((int(match.group(1)), output[match.end():end].splitlines()))
         return result
 
     def fields(lines):
