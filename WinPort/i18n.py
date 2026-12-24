@@ -226,7 +226,6 @@ _CONSOLE_EN_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Не удалось определить длительность трека заранее.", "Could not determine the track duration in advance."),
     ("Длительность оригинала:", "Original duration:"),
     ("Удаляю старый временный файл записи:", "Removing previous temporary recording file:"),
-    ("Запускаю запись", "Starting recording"),
     ("Событие окончания записи:", "Recording end event:"),
     ("Останавливаю запись...", "Stopping recording..."),
     ("Длительность записанного файла:", "Recorded file duration:"),
