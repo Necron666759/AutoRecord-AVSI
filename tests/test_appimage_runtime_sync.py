@@ -17,6 +17,16 @@ class AppImageRuntimeSyncTests(unittest.TestCase):
             "AppImage YouTube recorder is stale; sync it from repository root",
         )
 
+    def test_encode_helpers_are_packaged_and_in_sync(self):
+        source = ROOT / "encode_helpers.py"
+        packaged = APP_BIN / "encode_helpers.py"
+        self.assertTrue(packaged.is_file(), "AppImage runtime is missing encode_helpers.py")
+        self.assertEqual(
+            source.read_bytes(),
+            packaged.read_bytes(),
+            "AppImage encode_helpers.py is stale",
+        )
+
     def test_pipewire_diagnostics_module_is_packaged_and_in_sync(self):
         source = ROOT / "pipewire_diagnostics.py"
         packaged = APP_BIN / "pipewire_diagnostics.py"
