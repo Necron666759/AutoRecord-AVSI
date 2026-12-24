@@ -436,9 +436,9 @@ def translate_console_text(value: object, lang: str | None = None) -> str:
         return text
     for source, target in (*_CONSOLE_EN_REPLACEMENTS, *_CONSOLE_EN_EXTRA_REPLACEMENTS):
         text = text.replace(source, target)
-    text = _re.sub(r" через (\\d+(?:\\.\\d+)?)с", r" in \\1s", text)
-    text = _re.sub(r" до (\\d+(?:\\.\\d+)?)с", r" for up to \\1s", text)
-    text = _re.sub(r" за (\\d+(?:\\.\\d+)?)с", r" within \\1s", text)
+    text = _re.sub(r" через (\d+(?:\.\d+)?)с", r" in \1s", text)
+    text = _re.sub(r" до (\d+(?:\.\d+)?)с", r" for up to \1s", text)
+    text = _re.sub(r" за (\d+(?:\.\d+)?)с", r" within \1s", text)
     return text
 
 
