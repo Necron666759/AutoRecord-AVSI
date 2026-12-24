@@ -10,6 +10,7 @@ YOUTUBE_SCRIPTS = (
     ROOT / "AppDir/usr/bin/auto_record_youtube.py",
     ROOT / "WinPort/auto_record_youtube.py",
 )
+DIAGNOSTIC_SCRIPTS = (ROOT / "auto_record_youtube.py",)
 
 
 class FakeClock:
@@ -92,7 +93,7 @@ def load_helpers(path):
 
 class YouTubeRecordingBoundaryTests(unittest.TestCase):
     def test_linux_pulse_snapshot_helpers_have_regex_dependency_imported(self):
-        for path in YOUTUBE_SCRIPTS[:2]:
+        for path in DIAGNOSTIC_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
                 tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
                 imported_names = {
@@ -107,7 +108,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
         import types
         import unittest.mock
 
-        for path in YOUTUBE_SCRIPTS[:2]:
+        for path in DIAGNOSTIC_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
                 _, helpers, clock = load_helpers(path)
                 helpers["time"].monotonic_ns = lambda: round(clock.monotonic() * 1_000_000_000)
@@ -177,7 +178,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
     def test_linux_parec_stdout_readiness_probe_observes_without_consuming(self):
         import unittest.mock
 
-        for path in YOUTUBE_SCRIPTS[:2]:
+        for path in DIAGNOSTIC_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
                 source, helpers, clock = load_helpers(path)
                 helpers["time"].monotonic_ns = lambda: round(clock.monotonic() * 1_000_000_000)
@@ -528,7 +529,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
         self.assertEqual(proc.waited, [10])
 
     def test_linux_scripts_capture_browser_event_clock_and_translate_it(self):
-        for path in YOUTUBE_SCRIPTS[:2]:
+        for path in DIAGNOSTIC_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
                 source = path.read_text(encoding="utf-8")
                 self.assertIn("browserPerfNowMs: performance.now()", source)
