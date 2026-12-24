@@ -108,6 +108,7 @@ from encode_helpers import (
     resolve_video_mux_audio_args,
 )
 from screen_capture import start_video_capture
+from pipewire_diagnostics import collect_pipewire_snapshot
 
 
 # --------------------------------------------------------------------------
@@ -234,8 +235,17 @@ const urlVideoId = new URLSearchParams(window.location.search).get('v') || '';
 // The watch URL is updated by YouTube's SPA navigation; playerData and
 // playerResponse can briefly describe the previous item during that transition.
 const videoId = urlVideoId || playerData.video_id || details.videoId || '';
-const cleanTitle = value => (value || '').replace(/\\s*-\\s*YouTube\\s*$/, '').trim();
+const cleanTitle = value => (typeof value === 'string' ? value : '')
+    .replace(/\\s*-\\s*YouTube\\s*$/, '').replace(/\\s+/g, ' ').trim();
 const isGenericTitle = value => !value || /^(youtube|home|)$/.test(value.toLowerCase());
+const domTitle = document.querySelector(
+    'ytd-watch-metadata h1 yt-formatted-string, ' +
+    'h1.ytd-watch-metadata yt-formatted-string, ' +
+    'h1.title yt-formatted-string, ' +
+    'meta[name="title"]'
+);
+const jsonLdTitles = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
+    .map(node => { try { const data = JSON.parse(node.textContent); return data.name || data.headline || ''; } catch (_) { return ''; } });
 let title = '';
 // First prefer title fields tied to the exact video ID. During YouTube SPA
 // navigation, player metadata can lag behind the URL or temporarily be empty.
@@ -952,18 +962,36 @@ def _watch_parec_pulse_state(
     parec_pid, monitor_source, started_ns, first_data_event,
     timeout=3.0, poll_interval=0.25, firefox_root_pid=None,
 ):
-    """Sample Firefox routing and parec source-output state until first PCM or timeout."""
+    """Sample PulseAudio and PipeWire independently until first PCM or timeout."""
     deadline = time.monotonic() + timeout
     sample_index = 0
+    if sys.platform.startswith("linux"):
+        _audio_timing_event(
+            "pipewire_diagnostics_started",
+            pw_dump_path=shutil.which("pw-dump"),
+            firefox_root_pid=firefox_root_pid,
+            monitor_source=monitor_source,
+            timeout_seconds=timeout,
+            poll_interval_seconds=poll_interval,
+        )
     while True:
+        firefox_pids = None
+        try:
+            if firefox_root_pid is not None:
+                firefox_pids = get_descendant_pids(firefox_root_pid)
+        except Exception as exc:
+            _audio_timing_event(
+                "firefox_pid_snapshot_error",
+                sample_index=sample_index,
+                error="{}: {}".format(type(exc).__name__, exc),
+            )
+
+        # Keep the two diagnostics independent: pactl failures must not
+        # suppress the PipeWire graph snapshot.
         try:
             result = subprocess.run(
                 ["pactl", "list"], capture_output=True, text=True,
                 check=True, timeout=1.5,
-            )
-            firefox_pids = (
-                get_descendant_pids(firefox_root_pid)
-                if firefox_root_pid is not None else None
             )
             snapshot = _parse_parec_pulse_snapshot(
                 result.stdout, parec_pid, monitor_source,
@@ -984,6 +1012,32 @@ def _watch_parec_pulse_state(
                 elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
                 error="{}: {}".format(type(exc).__name__, exc),
             )
+
+        if sys.platform.startswith("linux"):
+            graph_started_ns = time.monotonic_ns()
+            try:
+                pipewire_snapshot = collect_pipewire_snapshot(
+                    firefox_pids=firefox_pids,
+                    monitor_source=monitor_source,
+                    timeout=0.5,
+                )
+                _audio_timing_event(
+                    "pipewire_graph_sample",
+                    sample_index=sample_index,
+                    elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
+                    collection_duration_ns=time.monotonic_ns() - graph_started_ns,
+                    first_pcm_seen=first_data_event.is_set(),
+                    **pipewire_snapshot,
+                )
+            except Exception as exc:
+                _audio_timing_event(
+                    "pipewire_graph_sample_error",
+                    sample_index=sample_index,
+                    elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
+                    collection_duration_ns=time.monotonic_ns() - graph_started_ns,
+                    error="{}: {}".format(type(exc).__name__, exc),
+                )
+
         sample_index += 1
         if first_data_event.is_set():
             return
@@ -1799,6 +1853,7 @@ def main() -> int:
         print("\nОстановлено пользователем (Ctrl+C).")
     finally:
         session.quit()
+        cleanup_autorecord_firefox_profiles()
         if keepalive_proc is not None:
             keepalive_proc.stop()
         audio_isolator.stop()
