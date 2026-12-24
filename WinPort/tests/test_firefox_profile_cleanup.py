@@ -100,7 +100,7 @@ class YoutubeCleanupIntegrationTests(unittest.TestCase):
     def test_youtube_cleanup_calls_supply_pid_liveness_callback(self):
         import ast
 
-        source_path = Path(__file__).with_name("auto_record_youtube.py")
+        source_path = Path(__file__).resolve().parents[1] / "auto_record_youtube.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
         calls = [
             node for node in ast.walk(tree)
