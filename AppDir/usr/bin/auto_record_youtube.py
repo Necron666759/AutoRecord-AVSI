@@ -978,6 +978,7 @@ def record_and_save_video(
     audio_relay_thread = None
     audio_relay_summary = {}
     audio_relay_errors = []
+    recording_reason = "capture_error"
     try:
         audio_capture_start_ns = time.monotonic_ns()
         _audio_timing_event(
@@ -1088,19 +1089,16 @@ def record_and_save_video(
             reason = "interrupted"
             if stop_event is not None:
                 stop_event.set()
+        recording_reason = reason
         print(f"Событие окончания: {reason}")
         final_player_state = getattr(session, "_autorecord_last_state", None) or {}
         player_media_elapsed = max(
             0.0, float(final_player_state.get("currentTime") or 0.0)
             - float(info.get("currentTime") or 0.0),
         )
-        pcm_elapsed = audio_relay_summary.get("captured_audio_duration_ns", 0) / 1_000_000_000
         _audio_timing_event(
             "player_recording_boundary", reason=reason, state=final_player_state,
             player_media_elapsed_seconds=player_media_elapsed,
-            pcm_audio_duration_seconds=pcm_elapsed,
-            pcm_minus_player_elapsed_seconds=pcm_elapsed-player_media_elapsed,
-            pcm_minus_player_elapsed_frames=round((pcm_elapsed-player_media_elapsed)*_AUDIO_SAMPLE_RATE),
             ended_host_monotonic=getattr(session, "_autorecord_ended_host_monotonic", None),
             ended_clock_uncertainty=getattr(session, "_autorecord_ended_clock_uncertainty", None),
         )
@@ -1139,6 +1137,23 @@ def record_and_save_video(
             )
         if audio_relay_errors and capture_error is None:
             capture_error = audio_relay_errors[0]
+        final_player_state = getattr(session, "_autorecord_last_state", None) or {}
+        player_media_elapsed = max(
+            0.0, float(final_player_state.get("currentTime") or 0.0)
+            - float(info.get("currentTime") or 0.0),
+        )
+        pcm_elapsed = audio_relay_summary.get("captured_audio_duration_ns", 0) / 1_000_000_000
+        first_pcm_elapsed = audio_relay_summary.get("first_pcm_elapsed_ns")
+        _audio_timing_event(
+            "audio_vs_player_duration",
+            reason=recording_reason,
+            player_media_elapsed_seconds=player_media_elapsed,
+            pcm_audio_duration_seconds=pcm_elapsed,
+            pcm_minus_player_elapsed_seconds=pcm_elapsed-player_media_elapsed,
+            pcm_minus_player_elapsed_frames=round((pcm_elapsed-player_media_elapsed)*_AUDIO_SAMPLE_RATE),
+            first_pcm_after_relay_start_ns=first_pcm_elapsed,
+            relay_summary=audio_relay_summary,
+        )
         if ffmpeg_video_proc is not None:
             try:
                 ffmpeg_video_proc.wait(timeout=15)
