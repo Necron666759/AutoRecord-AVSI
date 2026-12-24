@@ -363,10 +363,10 @@ class RecorderGUI(tk.Tk):
         self.profile_var.set(name)
         loaded_language = data.get("language")
         self._apply_profile_data(data)
-        self._append_log(self._t("profile_loaded_log", name=name))
-        if loaded_language and loaded_language != self.lang_var.get() and loaded_language in LANGUAGES:
+        if loaded_language and loaded_language in LANGUAGES and loaded_language != self.lang_var.get():
             self.lang_var.set(loaded_language)
             self._on_language_changed()
+        self._append_log(self._t("profile_loaded_log", name=name))
 
     def _apply_startup_profile_or_initial_geometry(self) -> None:
         """Вызывается один раз при запуске программы. Если есть последний
@@ -385,10 +385,10 @@ class RecorderGUI(tk.Tk):
                 self._refresh_profile_list()
                 loaded_language = data.get("language")
                 self._apply_profile_data(data)
-                self._append_log(self._t("profile_loaded_log", name=last_name))
-                if loaded_language and loaded_language != self.lang_var.get() and loaded_language in LANGUAGES:
+                if loaded_language and loaded_language in LANGUAGES and loaded_language != self.lang_var.get():
                     self.lang_var.set(loaded_language)
                     self._on_language_changed()
+                self._append_log(self._t("profile_loaded_log", name=last_name))
                 return
         self._apply_initial_geometry()
 
