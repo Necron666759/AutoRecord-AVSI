@@ -53,7 +53,7 @@ def load_helpers(path):
         "_wav_audio_frame_count",
         "_wav_audio_duration",
     }
-    optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture"}
+    optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture", "_audio_timing_event", "_relay_parec_to_ffmpeg"}
     functions = [
         node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in required | optional
@@ -71,12 +71,63 @@ def load_helpers(path):
         "subprocess": __import__("subprocess"),
         "signal": __import__("signal"),
         "wave": __import__("wave"),
+        "json": __import__("json"),
+        "threading": __import__("threading"),
+        "_AUDIO_TIMING_PREFIX": "[AVSI_AUDIO_TIMING]",
+        "_AUDIO_TIMING_LOG_LOCK": __import__("threading").Lock(),
+        "_AUDIO_SAMPLE_RATE": 96000,
+        "_AUDIO_CHANNELS": 2,
+        "_AUDIO_SAMPLE_WIDTH": 3,
+        "_AUDIO_FRAME_SIZE": 6,
+        "_AUDIO_RELAY_BLOCK_BYTES": 144000,
     }
     exec(compile(module, str(path), "exec"), namespace)
     return source, namespace, clock
 
 
 class YouTubeRecordingBoundaryTests(unittest.TestCase):
+    def test_linux_audio_relay_accounts_for_pcm_blocks_and_ffmpeg_writes(self):
+        import io
+        import unittest.mock
+
+        path = ROOT / "auto_record_youtube.py"
+        _, helpers, clock = load_helpers(path)
+        helpers["time"].monotonic_ns = lambda: round(clock.monotonic() * 1_000_000_000)
+
+        class FakeWriter:
+            def __init__(self):
+                self.data = bytearray()
+                self.closed = False
+            def write(self, data):
+                self.data.extend(data)
+                return len(data)
+            def flush(self):
+                pass
+            def close(self):
+                self.closed = True
+
+        pcm = bytes([1, 0, 0, 0, 0, 0]) * 960 + bytes(6 * 960)
+        writer = FakeWriter()
+        summary = {}
+        errors = []
+        with unittest.mock.patch("builtins.print"):
+            helpers["_relay_parec_to_ffmpeg"](
+                io.BytesIO(pcm), writer, summary, errors, block_bytes=6 * 960,
+            )
+        self.assertFalse(errors)
+        self.assertTrue(writer.closed)
+        self.assertEqual(bytes(writer.data), pcm)
+        self.assertEqual(summary["blocks"], 2)
+        self.assertEqual(summary["total_frames"], 1920)
+        self.assertEqual(summary["total_bytes"], len(pcm))
+        self.assertEqual(summary["nonzero_pcm_blocks"], 1)
+        self.assertEqual(summary["zero_pcm_blocks"], 1)
+        self.assertEqual(summary["sample_rate"], 96000)
+        self.assertEqual(summary["channels"], 2)
+        self.assertEqual(summary["first_pcm_elapsed_ns"], 0)
+        self.assertEqual(summary["first_nonzero_pcm_elapsed_ns"], 0)
+        self.assertEqual(summary["first_ffmpeg_write_elapsed_ns"], 0)
+
     def test_all_platforms_stop_when_the_video_id_changes(self):
         for path in YOUTUBE_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
