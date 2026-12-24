@@ -57,7 +57,7 @@ class ConsoleLocalizationTests(unittest.TestCase):
             if isinstance(node, ast.JoinedStr):
                 return "".join(
                     value.value if isinstance(value, ast.Constant) and isinstance(value.value, str)
-                    else "{}"
+                    else "1"
                     for value in node.values
                 )
             if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
