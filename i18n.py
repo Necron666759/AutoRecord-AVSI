@@ -171,3 +171,194 @@ def tr(lang: str, key: str, **kwargs) -> str:
 
 def container_label(lang: str, container_id: str, default_label: str) -> str:
     return _CONTAINER_LABELS.get(lang, {}).get(container_id, default_label)
+
+
+# ---------------------------------------------------------------------------
+# Console log localization
+# ---------------------------------------------------------------------------
+
+import builtins as _builtins
+import os as _os
+import re as _re
+
+_CONSOLE_EN_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("Удалён осиротевший временный профиль Firefox:", "Removed orphaned temporary Firefox profile:"),
+    ("не удалось удалить временный профиль", "failed to remove temporary profile"),
+    ("geckodriver не найден — скачиваю автоматически с GitHub Releases...", "geckodriver not found — downloading automatically from GitHub Releases..."),
+    ("Версия:", "Version:"),
+    ("источник:", "source:"),
+    ("geckodriver готов:", "geckodriver ready:"),
+    ("найдено", "found"),
+    ("процесс(ов)", "process(es)"),
+    ("процессов firefox-bin не найдено.", "no firefox-bin processes found."),
+    ("нет прав на завершение процесса pid", "no permission to terminate process pid"),
+    ("оставляю как есть.", "leaving it as is."),
+    ("Процесс(ы) pid", "Process(es) pid"),
+    ("не завершились за", "did not exit within"),
+    ("принудительно (SIGKILL)...", "forcing termination (SIGKILL)..."),
+    ("Обнаружены осиротевшие процессы firefox-bin", "Orphaned firefox-bin processes detected"),
+    ("без живого родителя", "with no living parent"),
+    ("похоже на не до конца закрытый предыдущий запуск.", "possibly left over from a previous run."),
+    ("Завершаю их перед повторным поиском...", "Terminating them before searching again..."),
+    ("Использую сохранённую копию профиля Firefox:", "Using saved Firefox profile copy:"),
+    ("Использую сохранённый путь к firefox-bin:", "Using saved firefox-bin path:"),
+    ("Использую сохранённый путь к firefox.exe:", "Using saved firefox.exe path:"),
+    ("Использую профиль Firefox:", "Using Firefox profile:"),
+    ("Ожидаю появления процесса firefox-bin", "Waiting for the firefox-bin process to appear"),
+    ("Повторно жду появления главного процесса firefox-bin", "Waiting again for the main firefox-bin process"),
+    ("Найден процесс firefox-bin", "Found firefox-bin process"),
+    ("Использую бинарник Firefox:", "Using Firefox binary:"),
+    ("Копирую профиль во временную папку (чтобы не закрывать основной Firefox)...", "Copying the profile to a temporary directory (so the main Firefox instance can stay open)..."),
+    ("Аккуратно завершаю найденный процесс firefox-bin", "Gracefully terminating the detected firefox-bin process"),
+    ("Процесс firefox-bin закрыт.", "The firefox-bin process has exited."),
+    ("Жду, пока реально поднимется процесс firefox-bin...", "Waiting for the firefox-bin process to actually start..."),
+    ("firefox-bin запущен", "firefox-bin started"),
+    ("Исходный процесс firefox-bin", "Original firefox-bin process"),
+    ("закрыт.", "has exited."),
+    ("не удалось закрыть WebDriver-сессию", "failed to close the WebDriver session"),
+    ("не удалось остановить geckodriver", "failed to stop geckodriver"),
+    ("Плеер найден, ускорение выставлено. Жду нажатия play (можно нажать самому в браузере)...", "Player detected and playback rate set. Waiting for Play (you can press it manually in the browser)..."),
+    ("Воспроизведение поставлено на паузу — запись в wav физически остановлена...", "Playback paused — WAV capture physically stopped..."),
+    ("Воспроизведение продолжено — запись в wav физически возобновлена...", "Playback resumed — WAV capture physically resumed..."),
+    ("таймаут ожидания окончания/смены трека — останавливаю запись по расчётному времени.", "timeout while waiting for the track to end/change — stopping capture at the estimated time."),
+    ("Не удалось определить длительность трека заранее.", "Could not determine the track duration in advance."),
+    ("Длительность оригинала:", "Original duration:"),
+    ("Удаляю старый временный файл записи:", "Removing previous temporary recording file:"),
+    ("Запускаю запись", "Starting recording"),
+    ("Событие окончания записи:", "Recording end event:"),
+    ("Останавливаю запись...", "Stopping recording..."),
+    ("Длительность записанного файла:", "Recorded file duration:"),
+    ("ожидалось", "expected"),
+    ("запись могла пройти некорректно (проверьте итоговый файл).", "the recording may be incomplete or incorrect (check the output file)."),
+    ("Записано:", "Recorded:"),
+    ("Замедляю обратно", "Restoring the original speed"),
+    ("Кодирую в", "Encoding to"),
+    ("Контейнер не выбран — оставляю как WAV", "No container selected — keeping WAV"),
+    ("Готово (только звук):", "Done (audio only):"),
+    ("Готово:", "Done:"),
+    ("Кэш профиля/бинарника Firefox очищен.", "Firefox profile/binary cache cleared."),
+    ("Использую ffmpeg:", "Using ffmpeg:"),
+    ("Контейнер:", "Container:"),
+    ("не выбран", "not selected"),
+    ("по умолчанию", "by default"),
+    ("Запускаю geckodriver + firefox-bin...", "Starting geckodriver + firefox-bin..."),
+    ("Запускаю geckodriver + firefox.exe...", "Starting geckodriver + firefox.exe..."),
+    ("Настраиваю изоляцию звука (запись только из этого Firefox)...", "Configuring audio isolation (capturing audio from this Firefox instance only)..."),
+    ("Настраиваю изоляцию звука (запись только из этого Firefox, pid=", "Configuring audio isolation (capturing audio from this Firefox instance only, pid="),
+    ("Захват изолирован:", "Audio capture isolated:"),
+    ("Захват звука изолирован:", "Audio capture isolated:"),
+    ("Держу виртуальный sink активным во время пауз (sink:", "Keeping the virtual sink active during pauses (sink:"),
+    ("Открыл", "Opened"),
+    ("Жду следующий трек (нажмите play в Suno)...", "Waiting for the next track (press Play in Suno)..."),
+    ("Жду следующее видео (откройте и нажмите play)...", "Waiting for the next video (open it and press Play)..."),
+    ("Соединение с интернетом восстановлено, продолжаю работу.", "Internet connection restored; resuming."),
+    ("Соединение восстановлено, продолжаю ждать треки...", "Connection restored; continuing to wait for tracks..."),
+    ("Похоже, пропал интернет", "The internet connection appears to be unavailable"),
+    ("Похоже, во время работы с треком пропал интернет", "The internet connection appears to have been lost while processing the track"),
+    ("Проверяю доступность интернета...", "Checking internet connectivity..."),
+    ("Повторяю попытку перехода по ссылке", "Retrying navigation to the URL"),
+    ("Не удалось открыть страницу", "Could not open the page"),
+    ("Автообнаружение трека и выставление playbackRate=", "Auto-detecting the track and setting playbackRate="),
+    ("Автообнаружение видео (ждите начала воспроизведения)...", "Auto-detecting video (waiting for playback to start)..."),
+    ("Обнаружен играющий трек:", "Detected playing track:"),
+    ("Обнаружено видео:", "Detected video:"),
+    ("Длительность:", "Duration:"),
+    ("не удалось определить длительность видео заранее.", "Could not determine the video duration in advance."),
+    ("Ожидание названия заняло", "Title detection took"),
+    ("Область захвата экрана:", "Screen capture area:"),
+    ("Запись идёт — жду события окончания видео (Ctrl+C для отмены)...", "Recording is in progress — waiting for the video to end (Ctrl+C to cancel)..."),
+    ("Событие окончания:", "End event:"),
+    ("Останавливаю захват...", "Stopping capture..."),
+    ("Получено аудио:", "Audio received:"),
+    ("WARNING: в записи только тишина — Firefox не отдал звук выбранному захвату.", "WARNING: the recording contains only silence — Firefox did not send audio to the selected capture source."),
+    ("Готово (только звук):", "Done (audio only):"),
+    ("Кодирую звук", "Encoding audio"),
+    ("Использую ffmpeg:", "Using ffmpeg:"),
+    ("ВНИМАНИЕ:", "WARNING:"),
+    ("Нажмите play на нужном видео. Скрипт работает непрерывно — Ctrl+C для остановки.", "Press Play on the desired video. The script runs continuously — Ctrl+C to stop."),
+    ("Остановлено пользователем — запись сохранена, завершаю сессию.", "Stopped by user — recording saved; ending the session."),
+    ("Остановлено пользователем (Ctrl+C).", "Stopped by user (Ctrl+C)."),
+    ("Скрипт не завершает работу — жду следующий трек...", "The script will keep running and wait for the next track..."),
+    ("Продолжаю ждать треки...", "Continuing to wait for tracks..."),
+    ("ERROR при обработке трека:", "ERROR while processing track:"),
+    ("ERROR при обработке видео:", "ERROR while processing video:"),
+    ("ERROR: не удалось сохранить ни одного трека.", "ERROR: no tracks could be saved."),
+    ("ERROR: не удалось сохранить ни одного файла.", "ERROR: no files could be saved."),
+    ("Всего сохранено треков за сессию:", "Total tracks saved in this session:"),
+    ("Всего сохранено:", "Total saved:"),
+    ("ERROR: видео-запись несовместима с --headless", "ERROR: video recording is incompatible with --headless"),
+    ("WARNING: не удалось определить длительность", "WARNING: could not determine the duration"),
+    ("WARNING: не удалось развернуть окно Firefox на весь экран", "WARNING: could not maximize the Firefox window"),
+    ("WARNING: название ролика не найдено в метаданных; использую идентификатор видео.", "WARNING: video title not found in metadata; using the video ID."),
+    ("WARNING: захват звука прервался с ошибкой:", "WARNING: audio capture stopped with an error:"),
+    ("WARNING: не удалось штатно остановить захват звука", "WARNING: could not stop audio capture cleanly"),
+    ("ERROR: не удалось запустить захват звука", "ERROR: failed to start audio capture"),
+    ("ВНИМАНИЕ: браузер недоступен", "WARNING: browser is unavailable"),
+    ("Перезапускаю браузер (попытка", "Restarting browser (attempt"),
+    ("через", "in"),
+    ("сек.", "s."),
+    ("Плеер найден", "Player detected"),
+    ("Нужна Windows 10 версии 2004 (сборка 19041) или новее / Windows 11.", "Windows 10 version 2004 (build 19041) or later / Windows 11 is required."),
+    ("Аварийный вариант без изоляции (пишет ВЕСЬ звук системы):", "Fallback mode without isolation (records ALL system audio):"),
+    ("Воспроизведение так и не началось — продолжаю ждать (нажмите play в Suno)...", "Playback has not started yet — continuing to wait (press Play in Suno)..."),
+    ("Получена команда остановки от интерфейса.", "Stop command received from the interface."),
+    ("Канал управления закрыт (интерфейс завершился) — останавливаюсь.", "Control channel closed (the interface has exited) — stopping."),
+    ("WARNING: стандартный вывод недоступен, лог дублируется в файл:", "WARNING: standard output is unavailable; log is also written to:"),
+    ("WARNING: канал управления (stdin) недоступен — остановка из интерфейса", "WARNING: control channel (stdin) is unavailable — stopping from the interface"),
+    ("Скачиваю статическую сборку ffmpeg (с поддержкой mp3) для", "Downloading a static ffmpeg build (with MP3 support) for"),
+    ("ffmpeg (mp3) готов:", "ffmpeg (MP3) ready:"),
+    ("WARNING: не удалось получить ffmpeg с нужным кодеком автоматически", "WARNING: could not automatically obtain an ffmpeg build with the required codec"),
+    ("WARNING: не удалось получить ffmpeg с нужным кодеком автоматически", "WARNING: could not automatically obtain an ffmpeg build with the required codec"),
+    ("Default sink (используется для захвата):", "Default sink (used for capture):"),
+    ("Все доступные sink'и (устройства вывода звука):", "All available sinks (audio output devices):"),
+    ("Не удалось получить список sink'ов:", "Could not retrieve the list of sinks:"),
+    ("WARNING: 'pactl get-default-sink' не сработал", "WARNING: 'pactl get-default-sink' failed"),
+    ("пробую резервный способ...", "trying the fallback method..."),
+    ("не удалось создать module-loopback обратно на основное устройство вывода", "could not recreate module-loopback on the primary output device"),
+    ("не удалось определить sink по умолчанию — пропускаю loopback", "could not determine the default sink — skipping loopback"),
+    ("не будете слышать звук из Suno через колонки", "you will not hear Suno audio through the speakers"),
+    ("во время записи вы не будете слышать звук из Suno через колонки", "you will not hear Suno audio through the speakers while recording"),
+    ("не могу держать звуковое устройство активным во время пауз.", "cannot keep the audio device active during pauses."),
+    ("После долгих пауз возможна короткая пустота в начале записи из-за 'пробуждения' аудио-устройства.", "After long pauses, a brief silence may occur at the beginning of the recording while the audio device wakes up."),
+    ("Не дождался начала воспроизведения трека.", "Timed out waiting for track playback to start."),
+    ("не удалось сохранить профиль/бинарник в кэш", "failed to save the profile/binary to the cache"),
+    ("Профиль сохранён в кэш", "Profile saved to cache"),
+    ("при следующем запуске это ускорит старт.", "this will speed up the next launch."),
+    ("при следующем запуске открытый основной Firefox уже не потребуется.", "the main Firefox instance will not need to be open on the next launch."),
+    ("попробую всё равно", "will try anyway"),
+    ("таймаут ожидания окончания исходного видео — останавливаю запись.", "timed out waiting for the source video to end — stopping the recording."),
+    ("похоже, отсутствует подключение к интернету.", "Internet connection appears to be unavailable."),
+    ("Жду восстановления соединения", "Waiting for the connection to be restored"),
+    ("Соединение с интернетом восстановлено", "Internet connection restored"),
+    ("Использую профиль Firefox:", "Using Firefox profile:"),
+    ("не удалось запустить ни одного файла.", "no files could be saved."),
+    ("Формат:", "Format:"),
+    ("Запись", "Recording"),
+)
+
+def console_language() -> str:
+    """Return the language selected in the GUI for child-process console output."""
+    return "en" if _os.environ.get("AVSI_LANGUAGE", "").strip().lower() == "en" else "ru"
+
+
+def translate_console_text(value: object, lang: str | None = None) -> str:
+    text = str(value)
+    if (lang or console_language()) != "en":
+        return text
+    for source, target in _CONSOLE_EN_REPLACEMENTS:
+        text = text.replace(source, target)
+    return text
+
+
+def install_console_translation() -> None:
+    """Translate application-authored print() text without changing payload data."""
+    if console_language() != "en" or getattr(_builtins.print, "_avsi_i18n", False):
+        return
+    original_print = _builtins.print
+
+    def localized_print(*args, **kwargs):
+        localized = tuple(translate_console_text(arg, "en") if isinstance(arg, str) else arg for arg in args)
+        return original_print(*localized, **kwargs)
+
+    localized_print._avsi_i18n = True
+    _builtins.print = localized_print
