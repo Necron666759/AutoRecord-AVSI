@@ -717,7 +717,7 @@ class RecorderGUI(tk.Tk):
         try:
             self.proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1, env=_WORKER_ENV,
+                text=True, bufsize=1, env={**_WORKER_ENV, "AVSI_LANGUAGE": self.lang_var.get()},
             )
         except OSError as exc:
             messagebox.showerror(self._t("start_failed_title"), str(exc))
@@ -823,6 +823,7 @@ class RecorderGUI(tk.Tk):
             result = subprocess.run(
                 [sys.executable, str(script), "--list-audio-devices"],
                 capture_output=True, text=True, timeout=15,
+                env={**_WORKER_ENV, "AVSI_LANGUAGE": self.lang_var.get()},
             )
             self._append_log(result.stdout + result.stderr)
         except Exception as exc:
@@ -847,6 +848,7 @@ class RecorderGUI(tk.Tk):
             result = subprocess.run(
                 [sys.executable, str(script), "--reset-firefox-cache"],
                 capture_output=True, text=True, timeout=15,
+                env={**_WORKER_ENV, "AVSI_LANGUAGE": self.lang_var.get()},
             )
             self._append_log(result.stdout + result.stderr)
             self._append_log(self._t("reset_firefox_cache_done_log"))
