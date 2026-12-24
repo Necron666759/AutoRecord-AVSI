@@ -174,6 +174,8 @@ def main():
         env["XDG_RUNTIME_DIR"] = str(runtime)
         env["PULSE_RUNTIME_PATH"] = str(pulse_runtime)
         env["PULSE_SERVER"] = f"unix:{pulse_runtime / 'native'}"
+        # ctypes/libpulse reads os.environ directly, unlike subprocesses below.
+        os.environ.update({key: env[key] for key in ("XDG_RUNTIME_DIR", "PULSE_RUNTIME_PATH", "PULSE_SERVER")})
 
         log_path = root / "pulseaudio.log"
         daemon_log = log_path.open("w", encoding="utf-8")
