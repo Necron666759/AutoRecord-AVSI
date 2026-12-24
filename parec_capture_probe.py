@@ -123,7 +123,7 @@ def capture(device: str, output: Path, seconds: float,
                     continue
 
                 read_start = time.monotonic_ns()
-                chunk = os.read(fd, chunk_size)
+                chunk = source_proc.stdout.read(chunk_size)
                 read_end = time.monotonic_ns()
                 if not chunk:
                     stop_reason = "parec_eof"
