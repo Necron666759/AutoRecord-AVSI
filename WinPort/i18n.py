@@ -621,63 +621,6 @@ _CONSOLE_EN_EXTRA_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 
 
 
-_CONSOLE_EN_PREFIXES = (
-    "[диагностика:",
-    "Удалён осиротевший",
-    "WARNING:",
-    "ERROR:",
-    "ВНИМАНИЕ:",
-    "geckodriver не найден",
-    "Версия:",
-    "Использую",
-    "Ожидаю",
-    "Повторно",
-    "Перезапускаю",
-    "Найден",
-    "Процесс",
-    "Обнаружены",
-    "Обнаружен",
-    "Обнаружено",
-    "Длительность",
-    "Область",
-    "Захват",
-    "Удаляю",
-    "Запускаю",
-    "Событие",
-    "Останавливаю",
-    "Записано:",
-    "Замедляю",
-    "Кодирую",
-    "Контейнер:",
-    "Готово",
-    "Кэш",
-    "Все доступные",
-    "Не удалось",
-    "Плеер",
-    "Воспроизведение",
-    "Автообнаружение",
-    "Открыл",
-    "Жду",
-    "Соединение",
-    "Похоже",
-    "Аудиозахват",
-    "Получено",
-    "Скрипт",
-    "Всего",
-    "Нажмите",
-    "Запись идёт",
-    "Остановлено",
-    "firefox.exe",
-    "Default sink",
-    "Формат:",
-    "Самодиагностика",
-    "Профиль сохранён",
-    "Скачиваю",
-    "ffmpeg",
-    "Windows build",
-    "Нужна Windows",
-    "(Запущенный основной",
-)
 
 def console_language() -> str:
     """Return the language selected in the GUI for child-process console output."""
@@ -688,12 +631,8 @@ def translate_console_text(value: object, lang: str | None = None) -> str:
     text = str(value)
     if (lang or console_language()) != "en":
         return text
-    message = text.lstrip()
-    if not any(message.startswith(prefix) for prefix in _CONSOLE_EN_PREFIXES):
-        return text
 
-    # Keep quoted titles, paths, URLs, and command arguments byte-for-byte:
-    # only application-authored text around those payloads is translated.
+    # Keep quoted video titles and other explicitly quoted payloads intact.
     quoted: list[str] = []
 
     def protect_quoted(match):
@@ -701,16 +640,19 @@ def translate_console_text(value: object, lang: str | None = None) -> str:
         quoted.append(match.group(0))
         return token
 
-    text = _re.sub(r'"[^"\r\n]*"|\'[^\'\r\n]*\'', protect_quoted, text)
+    text = _re.sub(r'"[^"\r\n]*"', protect_quoted, text)
+    if text.startswith("WARNING: не удалось использовать папку"):
+        text = _re.sub(r"'[^'\r\n]*'", protect_quoted, text)
+
     for source, target in (*_CONSOLE_EN_REPLACEMENTS, *_CONSOLE_EN_EXTRA_REPLACEMENTS):
         text = text.replace(source, target)
-    text = _re.sub(r"через (\d+(?:\.\d+)?)с", r"in \1s", text)
-    text = _re.sub(r"до (\d+(?:\.\d+)?)с", r"for up to \1s", text)
-    text = _re.sub(r"за (\d+(?:\.\d+)?)с", r"within \1s", text)
-    text = _re.sub(r"(\d+(?:\.\d+)?)с", r"\1s", text)
-    text = _re.sub(r"Запись (\d+(?:\.\d+)?) с —", r"Recording for \1s —", text)
+    text = _re.sub(r"через (\\d+(?:\\.\\d+)?)с", r"in \\1s", text)
+    text = _re.sub(r"до (\\d+(?:\\.\\d+)?)с", r"for up to \\1s", text)
+    text = _re.sub(r"за (\\d+(?:\\.\\d+)?)с", r"within \\1s", text)
+    text = _re.sub(r"(\\d+(?:\\.\\d+)?)с", r"\\1s", text)
+    text = _re.sub(r"Запись (\\d+(?:\\.\\d+)?) с —", r"Recording for \\1s —", text)
     text = _re.sub(r"ВНИМАНИЕ:", "WARNING:", text)
-    text = _re.sub(r"(WARNING: could not use the directory .*?) для (.*?) —", r"\1 for \\2 —", text)
+    text = _re.sub(r"(WARNING: could not use the directory .*?) для (.*?) —", r"\\1 for \\2 —", text)
     text = text.replace("WARNING: Firefox closed во время записи", "WARNING: Firefox closed during recording")
     for index, original in enumerate(quoted):
         text = text.replace(f"\x00AVSI_QUOTED_{index}\x00", original)
