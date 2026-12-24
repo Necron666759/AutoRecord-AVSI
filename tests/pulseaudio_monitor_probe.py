@@ -120,6 +120,16 @@ def make_tone(path: Path, duration=2.5, rate=48000):
         wav.writeframes(frames)
 
 
+
+def make_silence(path: Path, duration=1.0, rate=48000):
+    """Create a deterministic all-zero PCM stimulus for the routed-silence case."""
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(2)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(bytes(int(duration * rate) * 4))
+
+
 def read_until_nonzero(stream, timeout):
     fd = stream.fileno()
     deadline = time.monotonic() + timeout
@@ -295,6 +305,32 @@ def main():
                 "Explicit sink resume:",
                 f"first_data_after_resume_s={resumed_first - resume_started if resumed_first is not None else None!r}",
                 f"bytes={resumed_bytes}",
+                flush=True,
+            )
+
+            # Distinguish an active routed silent stream from an idle monitor.
+            # A successful paplay proves the producer ran; zero PCM bytes or no
+            # monitor bytes are reported as observations, not treated as failure.
+            silence = root / "silence.wav"
+            make_silence(silence)
+            silence_started = time.monotonic()
+            paplay = subprocess.Popen([
+                "paplay", f"--device={capture_sink}", str(silence),
+            ], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            silence_first, silence_nonzero, silence_bytes = read_until_nonzero(
+                parec.stdout, timeout=1.5,
+            )
+            _, silence_error = paplay.communicate(timeout=5)
+            if paplay.returncode != 0:
+                raise RuntimeError(
+                    f"silent paplay failed ({paplay.returncode}): "
+                    f"{silence_error.decode(errors='replace')}"
+                )
+            print(
+                "Active routed digital silence:",
+                f"first_monitor_data_s={silence_first - silence_started if silence_first is not None else None!r}",
+                f"first_nonzero_s={silence_nonzero - silence_started if silence_nonzero is not None else None!r}",
+                f"bytes={silence_bytes}",
                 flush=True,
             )
 
