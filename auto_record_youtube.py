@@ -295,6 +295,7 @@ return {
     innerScreenX: window.mozInnerScreenX || 0,
     innerScreenY: window.mozInnerScreenY || 0,
     devicePixelRatio: window.devicePixelRatio || 1,
+    browserPerfNowMs: performance.now(),
 };
 """
 
@@ -631,6 +632,7 @@ def wait_for_video_end(
         window.__autorecordCaptureToken = arguments[0];
         window.__autorecordEndedCaptureToken = '';
         window.__autorecordEndedVideoId = '';
+        window.__autorecordEndedPerfMs = null;
     """, [capture_token])
     script = """
     const el = document.querySelector('video');
@@ -667,6 +669,7 @@ def wait_for_video_end(
                 } catch (_) {}
                 window.__autorecordEndedCaptureToken = captureToken;
                 window.__autorecordEndedVideoId = endedVideoId || videoId;
+                window.__autorecordEndedPerfMs = performance.now();
             }
         };
         el.__autorecordEndedListener = listener;
@@ -677,6 +680,7 @@ def wait_for_video_end(
         videoId: videoId,
         endedCaptureToken: window.__autorecordEndedCaptureToken || '',
         endedVideoId: window.__autorecordEndedVideoId || '',
+        endedPerfMs: window.__autorecordEndedPerfMs,
         src: el.currentSrc || el.src || '',
         ended: !!el.ended,
         currentTime: Number(el.currentTime) || 0,
@@ -688,6 +692,7 @@ def wait_for_video_end(
     state = session.execute_script(script)
     if state is None:
         return "player_missing"
+    session._autorecord_last_state = state
 
     # Таймер рассчитывается по оставшейся части ролика на момент старта
     # захвата, а не по полной длительности плюс произвольные 10 секунд.
@@ -732,6 +737,7 @@ def wait_for_video_end(
         state = session.execute_script(script)
         if state is None:
             return "player_missing"
+        session._autorecord_last_state = state
 
     print(
         "WARNING: таймаут ожидания окончания исходного видео — останавливаю запись.",
@@ -776,7 +782,9 @@ def record_and_save_video(
     previous_identity = getattr(session, "_autorecord_last_video_identity", None)
     info = None
     while time.monotonic() < deadline:
+        sample_host_before = time.monotonic()
         candidate = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
+        sample_host_after = time.monotonic()
         if (
             candidate is not None
             and candidate.get("readyState", 0) >= 1
@@ -784,6 +792,15 @@ def record_and_save_video(
             and _is_new_video(candidate, previous_identity)
         ):
             info = candidate
+            browser_perf_ms = info.get("browserPerfNowMs")
+            if isinstance(browser_perf_ms, (int, float)):
+                info["_browser_clock_offset"] = (
+                    (sample_host_before + sample_host_after) / 2.0
+                    - float(browser_perf_ms) / 1000.0
+                )
+                info["_browser_clock_uncertainty"] = (
+                    sample_host_after - sample_host_before
+                ) / 2.0
             break
         time.sleep(0.3)
     if info is None:
@@ -880,6 +897,14 @@ def record_and_save_video(
                 session, expected_time,
                 video_id=info.get("videoId"), expected_src=info.get("src"),
             )
+            ended_perf_ms = getattr(session, "_autorecord_last_state", {}).get("endedPerfMs")
+            if ended_perf_ms is not None and info.get("_browser_clock_offset") is not None:
+                session._autorecord_ended_host_monotonic = (
+                    float(ended_perf_ms) / 1000.0 + info["_browser_clock_offset"]
+                )
+                session._autorecord_ended_clock_uncertainty = info.get(
+                    "_browser_clock_uncertainty", 0.0
+                )
         except KeyboardInterrupt:
             reason = "interrupted"
             if stop_event is not None:
