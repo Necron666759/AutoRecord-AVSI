@@ -805,6 +805,47 @@ def _audio_timing_event(event: str, **fields) -> dict:
     return record
 
 
+def _wait_for_parec_pulse_stream(parec_pid, monitor_source, spawned_ns, timeout=5.0, poll_interval=0.05):
+    """Log when PulseAudio registers parec on the requested monitor source."""
+    started = time.monotonic()
+    _audio_timing_event("parec_pulse_attach_probe_started", pid=parec_pid, monitor_source=monitor_source, elapsed_since_spawn_ns=time.monotonic_ns()-spawned_ns)
+    try:
+        sources = subprocess.run(["pactl", "list", "sources"], capture_output=True, text=True, check=True, timeout=2).stdout
+        target_source_index = None
+        for block in sources.split("Source #")[1:]:
+            lines = block.splitlines()
+            try: source_index = int(lines[0].strip().split()[0])
+            except (IndexError, ValueError): continue
+            source_name = next((line.strip().partition(":")[2].strip() for line in lines if line.strip().startswith("Name:")), None)
+            if source_name == monitor_source:
+                target_source_index = source_index
+                break
+        if target_source_index is None:
+            _audio_timing_event("parec_pulse_attach_probe_error", pid=parec_pid, monitor_source=monitor_source, error="monitor_source_not_found")
+            return
+        while time.monotonic() - started < timeout:
+            output = subprocess.run(["pactl", "list", "source-outputs"], capture_output=True, text=True, check=True, timeout=2).stdout
+            for block in output.split("Source Output #")[1:]:
+                lines = block.splitlines()
+                try: output_index = int(lines[0].strip().split()[0])
+                except (IndexError, ValueError): continue
+                source_index = process_id = None
+                for line in lines:
+                    stripped = line.strip()
+                    if stripped.startswith("Source:"):
+                        try: source_index = int(stripped.partition(":")[2].strip().split()[0])
+                        except ValueError: pass
+                    elif stripped.startswith("application.process.id"):
+                        try: process_id = int(stripped.partition("=")[2].strip().strip(chr(34)))
+                        except ValueError: pass
+                if process_id == int(parec_pid) and source_index == target_source_index:
+                    _audio_timing_event("parec_pulse_stream_attached", pid=parec_pid, monitor_source=monitor_source, source_index=source_index, source_output_index=output_index, elapsed_since_spawn_ns=time.monotonic_ns()-spawned_ns, probe_elapsed_ns=round((time.monotonic()-started)*1000000000))
+                    return
+            time.sleep(poll_interval)
+        _audio_timing_event("parec_pulse_stream_attach_timeout", pid=parec_pid, monitor_source=monitor_source, expected_source_index=target_source_index, timeout_seconds=timeout, elapsed_since_spawn_ns=time.monotonic_ns()-spawned_ns)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        _audio_timing_event("parec_pulse_attach_probe_error", pid=parec_pid, monitor_source=monitor_source, error="{}: {}".format(type(exc).__name__, exc), elapsed_since_spawn_ns=time.monotonic_ns()-spawned_ns)
+
 def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: list,
                            block_bytes: int = _AUDIO_RELAY_BLOCK_BYTES) -> None:
     """Relay PCM while recording block cadence and FFmpeg pipe-write timings."""
@@ -816,8 +857,12 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
     max_read_ns = max_write_ns = max_interval_ns = max_gap_ns = 0
     read_error = None
     try:
+        first_read = True
         while True:
             read_started_ns = time.monotonic_ns()
+            if first_read:
+                _audio_timing_event("parec_stdout_first_read_started", elapsed_ns=read_started_ns-started_ns)
+                first_read = False
             pcm = parec_stdout.read(block_bytes)
             read_completed_ns = time.monotonic_ns()
             if not pcm:
@@ -836,6 +881,7 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
             between_read_gap_ns = read_started_ns - previous_read_completed_ns if previous_read_completed_ns is not None else None
             if first_pcm_ns is None:
                 first_pcm_ns = read_completed_ns
+                _audio_timing_event("parec_first_stdout_data", elapsed_ns=first_pcm_ns-started_ns, read_duration_ns=read_completed_ns-read_started_ns, bytes=len(pcm))
                 _audio_timing_event("parec_first_pcm_block", elapsed_ns=first_pcm_ns-started_ns, bytes=len(pcm), frames=frames)
             if zero_block:
                 zero_blocks += 1
@@ -998,10 +1044,17 @@ def record_and_save_video(
             audio_format="s24le", sample_rate=_AUDIO_SAMPLE_RATE, channels=_AUDIO_CHANNELS,
         )
         parec_command = parec_raw_capture_args(monitor_source)
+        parec_spawned_ns = time.monotonic_ns()
         parec_proc = subprocess.Popen(parec_command, stdout=subprocess.PIPE)
         _audio_timing_event("parec_spawned", pid=parec_proc.pid,
             elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
             monitor_source=monitor_source, command=parec_command)
+        parec_attach_probe_thread = threading.Thread(
+            target=_wait_for_parec_pulse_stream,
+            args=(parec_proc.pid, monitor_source, parec_spawned_ns),
+            name="avsi-parec-pulse-attach-probe", daemon=True,
+        )
+        parec_attach_probe_thread.start()
         ffmpeg_audio_proc = subprocess.Popen(
             ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav), stdin=subprocess.PIPE,
         )
