@@ -99,7 +99,7 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
                 helpers["time"].monotonic_ns = lambda: round(clock.monotonic() * 1_000_000_000)
                 outputs = iter([
                     "Source #4\n    Name: auto_record_suno_capture.monitor\n",
-                    "Source Output #12\n    Source: 4\n    application.process.id = \\\"4321\\\"\n",
+                    "Source Output #12\n    Source: 4\n    application.process.id = \"4321\"\n",
                 ])
                 with unittest.mock.patch.object(helpers["subprocess"], "run", side_effect=lambda *a, **k: types.SimpleNamespace(stdout=next(outputs))), unittest.mock.patch("builtins.print") as printed:
                     helpers["_wait_for_parec_pulse_stream"](4321, "auto_record_suno_capture.monitor", 0)
