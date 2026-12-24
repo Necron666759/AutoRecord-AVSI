@@ -32,6 +32,28 @@ class AppImageRuntimeSyncTests(unittest.TestCase):
         self.assertTrue((ROOT / "pipewire_diagnostics.py").is_file())
         self.assertTrue((ROOT / "tests" / "pulseaudio_monitor_probe.py").is_file())
 
+    def test_windows_package_sources_exclude_audio_diagnostics(self):
+        windows_sources = (
+            ROOT / "WinPort" / "auto_record_youtube.py",
+            ROOT / "WinPort" / "auto_record_suno.py",
+            ROOT / "WinPort" / "encode_helpers.py",
+            ROOT / "WinPort" / "recorder_gui.py",
+        )
+        forbidden = (
+            "pipewire_diagnostics",
+            "_audio_timing_event",
+            "_wait_for_parec_pulse_stream",
+            "_watch_parec_pulse_state",
+            "[AVSI_AUDIO_TIMING]",
+        )
+        for path in windows_sources:
+            source = path.read_text(encoding="utf-8")
+            for marker in forbidden:
+                with self.subTest(path=path.relative_to(ROOT), marker=marker):
+                    self.assertNotIn(marker, source)
+
+        self.assertFalse((ROOT / "WinPort" / "pipewire_diagnostics.py").exists())
+
     def test_encode_helpers_are_packaged_and_in_sync(self):
         source = ROOT / "encode_helpers.py"
         packaged = APP_BIN / "encode_helpers.py"
