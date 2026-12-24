@@ -687,12 +687,27 @@ def wait_for_video_end(
         duration: Number.isFinite(el.duration) && el.duration > 0
             ? el.duration
             : (details.videoId === videoId ? Number(details.lengthSeconds) : 0),
+        paused: !!el.paused,
+        readyState: el.readyState,
+        networkState: el.networkState,
+        playbackRate: el.playbackRate,
+        bufferedEnd: el.buffered.length ? el.buffered.end(el.buffered.length - 1) : null,
+        seekableEnd: el.seekable.length ? el.seekable.end(el.seekable.length - 1) : null,
+        browserPerfNowMs: performance.now(),
     };
     """
     state = session.execute_script(script)
     if state is None:
         return "player_missing"
     session._autorecord_last_state = state
+    _audio_timing_event(
+        "player_state_initial", video_id=state.get("videoId"),
+        current_time=state.get("currentTime"), duration=state.get("duration"),
+        paused=state.get("paused"), ended=state.get("ended"),
+        ready_state=state.get("readyState"), network_state=state.get("networkState"),
+        playback_rate=state.get("playbackRate"), buffered_end=state.get("bufferedEnd"),
+        seekable_end=state.get("seekableEnd"), browser_perf_ms=state.get("browserPerfNowMs"),
+    )
 
     # Таймер рассчитывается по оставшейся части ролика на момент старта
     # захвата, а не по полной длительности плюс произвольные 10 секунд.
@@ -704,6 +719,8 @@ def wait_for_video_end(
         duration = 0.0
     remaining = max(0.0, duration - current_time) if duration > 0 else max(0.0, timeout)
     deadline = time.monotonic() + remaining + 2.0
+    last_progress_log = time.monotonic()
+    last_progress_media_time = current_time
 
     while True:
         state_id = (state.get("videoId") or "").strip()
@@ -738,6 +755,21 @@ def wait_for_video_end(
         if state is None:
             return "player_missing"
         session._autorecord_last_state = state
+        progress_now = time.monotonic()
+        if progress_now - last_progress_log >= 5.0:
+            progress_media_time = float(state.get("currentTime") or 0.0)
+            _audio_timing_event(
+                "player_progress",
+                host_interval_ns=round((progress_now-last_progress_log)*1_000_000_000),
+                current_time=progress_media_time, media_delta_seconds=progress_media_time-last_progress_media_time,
+                duration=state.get("duration"), paused=state.get("paused"),
+                ended=state.get("ended"), ready_state=state.get("readyState"),
+                network_state=state.get("networkState"), playback_rate=state.get("playbackRate"),
+                buffered_end=state.get("bufferedEnd"), seekable_end=state.get("seekableEnd"),
+                browser_perf_ms=state.get("browserPerfNowMs"),
+            )
+            last_progress_log = progress_now
+            last_progress_media_time = progress_media_time
 
     print(
         "WARNING: таймаут ожидания окончания исходного видео — останавливаю запись.",
