@@ -863,7 +863,7 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
             if between_read_gap_ns is not None:
                 max_gap_ns = max(max_gap_ns, between_read_gap_ns)
             previous_read_started_ns, previous_read_completed_ns = read_started_ns, read_completed_ns
-    except (BrokenPipeError, OSError, RuntimeError) as exc:
+    except Exception as exc:
         read_error = "{}: {}".format(type(exc).__name__, exc)
         errors.append(exc)
         _audio_timing_event("audio_relay_error", error=read_error)
@@ -1027,7 +1027,8 @@ def record_and_save_video(
         title_wait_elapsed = time.monotonic() - title_wait_started
         _audio_timing_event(
             "youtube_title_resolved", elapsed_ns=round(title_wait_elapsed * 1_000_000_000),
-            title_available=bool(detected_title),
+            title_available=bool(detected_title), title=detected_title,
+            video_id=info.get("videoId"),
         )
         matches, current_info = _video_snapshot_matches(session, info)
         current_time_after_title = float((current_info or {}).get("currentTime") or 0.0)
