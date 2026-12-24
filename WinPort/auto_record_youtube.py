@@ -73,6 +73,7 @@ from auto_record_suno import (
     resolve_firefox_launch_plan,
     clear_firefox_cache,
     cleanup_autorecord_firefox_profiles,
+    _autorecord_pid_is_alive,
     GeckoSession,
     BrowserGoneError,
     LoopbackCaptureError,
@@ -981,7 +982,7 @@ def main() -> int:
         print("Кэш профиля/бинарника Firefox очищен.")
         return 0
 
-    cleanup_autorecord_firefox_profiles()
+    cleanup_autorecord_firefox_profiles(_autorecord_pid_is_alive)
 
     setup_control_channel(args.control_stdin)
 
@@ -1185,7 +1186,7 @@ def main() -> int:
         print("\nОстановлено пользователем (Ctrl+C).")
     finally:
         session.quit()
-        cleanup_autorecord_firefox_profiles()
+        cleanup_autorecord_firefox_profiles(_autorecord_pid_is_alive)
 
     if not saved:
         print("ERROR: не удалось сохранить ни одного файла.", file=sys.stderr)
