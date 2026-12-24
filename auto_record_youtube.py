@@ -962,18 +962,36 @@ def _watch_parec_pulse_state(
     parec_pid, monitor_source, started_ns, first_data_event,
     timeout=3.0, poll_interval=0.25, firefox_root_pid=None,
 ):
-    """Sample Firefox routing and parec source-output state until first PCM or timeout."""
+    """Sample PulseAudio and PipeWire independently until first PCM or timeout."""
     deadline = time.monotonic() + timeout
     sample_index = 0
+    if sys.platform.startswith("linux"):
+        _audio_timing_event(
+            "pipewire_diagnostics_started",
+            pw_dump_path=shutil.which("pw-dump"),
+            firefox_root_pid=firefox_root_pid,
+            monitor_source=monitor_source,
+            timeout_seconds=timeout,
+            poll_interval_seconds=poll_interval,
+        )
     while True:
+        firefox_pids = None
+        try:
+            if firefox_root_pid is not None:
+                firefox_pids = get_descendant_pids(firefox_root_pid)
+        except Exception as exc:
+            _audio_timing_event(
+                "firefox_pid_snapshot_error",
+                sample_index=sample_index,
+                error="{}: {}".format(type(exc).__name__, exc),
+            )
+
+        # Keep the two diagnostics independent: pactl failures must not
+        # suppress the PipeWire graph snapshot.
         try:
             result = subprocess.run(
                 ["pactl", "list"], capture_output=True, text=True,
                 check=True, timeout=1.5,
-            )
-            firefox_pids = (
-                get_descendant_pids(firefox_root_pid)
-                if firefox_root_pid is not None else None
             )
             snapshot = _parse_parec_pulse_snapshot(
                 result.stdout, parec_pid, monitor_source,
@@ -987,19 +1005,6 @@ def _watch_parec_pulse_state(
                 firefox_root_pid=firefox_root_pid,
                 **snapshot,
             )
-            if sys.platform.startswith("linux"):
-                pipewire_snapshot = collect_pipewire_snapshot(
-                    firefox_pids=firefox_pids,
-                    monitor_source=monitor_source,
-                    timeout=0.2,
-                )
-                _audio_timing_event(
-                    "pipewire_graph_sample",
-                    sample_index=sample_index,
-                    elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
-                    first_pcm_seen=first_data_event.is_set(),
-                    **pipewire_snapshot,
-                )
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             _audio_timing_event(
                 "parec_pulse_state_sample_error",
@@ -1007,6 +1012,32 @@ def _watch_parec_pulse_state(
                 elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
                 error="{}: {}".format(type(exc).__name__, exc),
             )
+
+        if sys.platform.startswith("linux"):
+            graph_started_ns = time.monotonic_ns()
+            try:
+                pipewire_snapshot = collect_pipewire_snapshot(
+                    firefox_pids=firefox_pids,
+                    monitor_source=monitor_source,
+                    timeout=0.5,
+                )
+                _audio_timing_event(
+                    "pipewire_graph_sample",
+                    sample_index=sample_index,
+                    elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
+                    collection_duration_ns=time.monotonic_ns() - graph_started_ns,
+                    first_pcm_seen=first_data_event.is_set(),
+                    **pipewire_snapshot,
+                )
+            except Exception as exc:
+                _audio_timing_event(
+                    "pipewire_graph_sample_error",
+                    sample_index=sample_index,
+                    elapsed_since_capture_start_ns=time.monotonic_ns() - started_ns,
+                    collection_duration_ns=time.monotonic_ns() - graph_started_ns,
+                    error="{}: {}".format(type(exc).__name__, exc),
+                )
+
         sample_index += 1
         if first_data_event.is_set():
             return
