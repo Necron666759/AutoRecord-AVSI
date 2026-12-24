@@ -596,10 +596,8 @@ _CONSOLE_EN_EXTRA_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("ошибка:", "error:"),
     ("из WAV", "from WAV"),
     ("WARNING: Firefox закрылся", "WARNING: Firefox closed"),
-    ("во время записи", "during recording"),
     ("сохраняю то, что успело записаться.", "saving whatever was captured."),
     ("для этого не требуется", "is not required for this"),
-    ("для ", "for "),
     ("использую вместо неё", "using instead"),
     ("Обычно это означает, что программа", "This usually means that the application"),
     ("установлена в защищённое место", "is installed in a protected location"),
@@ -637,6 +635,8 @@ def translate_console_text(value: object, lang: str | None = None) -> str:
     text = _re.sub(r"(\d+(?:\.\d+)?)с", r"\1s", text)
     text = _re.sub(r"Запись (\d+(?:\.\d+)?) с —", r"Recording for \1s —", text)
     text = _re.sub(r"ВНИМАНИЕ:", "WARNING:", text)
+    text = _re.sub(r"(WARNING: could not use the directory .*?) для (.*?) —", r"\\1 for \\2 —", text)
+    text = text.replace("WARNING: Firefox closed во время записи", "WARNING: Firefox closed during recording")
     return text
 
 
