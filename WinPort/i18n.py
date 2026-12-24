@@ -615,6 +615,8 @@ _CONSOLE_EN_EXTRA_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("со звуком:", "with audio:"),
     ("байт:", "bytes:"),
     ("ошибка:", "error:"),
+    ("Запущенный основной firefox-bin", "The main firefox-bin"),
+    ("например, Program Files", "for example, Program Files"),
 )
 
 
