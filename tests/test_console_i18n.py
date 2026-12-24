@@ -37,6 +37,16 @@ class ConsoleLocalizationTests(unittest.TestCase):
             "Restarting browser (attempt 2/5) in 3s...",
         )
 
+    def test_dynamic_titles_and_non_application_text_are_preserved(self):
+        self.assertEqual(
+            i18n.translate_console_text(
+                'Использую профиль Firefox: "не удалось определить длительность"', "en"
+            ),
+            'Using Firefox profile: "не удалось определить длительность"',
+        )
+        source = "Название: не удалось определить длительность"
+        self.assertEqual(i18n.translate_console_text(source, "en"), source)
+
     def test_russian_language_keeps_original_messages(self):
         source = "Использую профиль Firefox: /tmp/profile"
         self.assertEqual(i18n.translate_console_text(source, "ru"), source)
