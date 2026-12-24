@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Measure PulseAudio null-sink monitor readiness before and during playback."""
+"""Measure PulseAudio monitor readiness before and after sink-input routing."""
 from __future__ import annotations
 
 import math
 import os
+import re
 import select
 import signal
 import struct
@@ -42,7 +43,7 @@ def wait_for_server(env, daemon, log_path, timeout=10.0):
     )
 
 
-def make_tone(path: Path, duration=1.5, rate=48000):
+def make_tone(path: Path, duration=2.5, rate=48000):
     with wave.open(str(path), "wb") as wav:
         wav.setnchannels(2)
         wav.setsampwidth(2)
@@ -74,6 +75,32 @@ def read_until_nonzero(stream, timeout):
     return first_data_seconds, None, total_bytes
 
 
+def find_paplay_sink_input(env, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        listing = run(["pactl", "list", "sink-inputs"], env).stdout
+        for block in re.split(r"(?=Sink Input #)", listing):
+            if (
+                "application.process.binary = \"paplay\"" in block
+                or "application.name = \"paplay\"" in block
+            ):
+                match = re.search(r"Sink Input #(\d+)", block)
+                if match:
+                    return match.group(1)
+        time.sleep(0.01)
+    raise RuntimeError("Could not find paplay sink-input in PulseAudio")
+
+
+def stop_process(process):
+    if process is not None and process.poll() is None:
+        process.send_signal(signal.SIGINT)
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=2)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="avsi-pulse-probe-") as temp:
         root = Path(temp)
@@ -94,8 +121,7 @@ def main():
             "--use-pid-file=no", "--log-target=stderr",
         ], env=env, stdout=daemon_log, stderr=subprocess.STDOUT, start_new_session=True)
 
-        parec = None
-        paplay = None
+        parec = paplay = None
         module_ids = []
         try:
             wait_for_server(env, daemon, log_path)
@@ -123,7 +149,10 @@ def main():
             print("Capture source:", source)
             print("Loopback: capture monitor -> independent null output sink")
 
-            # Attach before playback: this models a prestarted AVSI capture.
+            tone = root / "stimulus.wav"
+            make_tone(tone)
+
+            # Experiment 1: parec attaches while monitor has no sink-input.
             parec = subprocess.Popen([
                 "parec", "--device", source, "--raw",
                 "--format=s16le", "--rate=48000", "--channels=2",
@@ -134,56 +163,83 @@ def main():
             )
             idle_elapsed = idle_first - idle_started if idle_first is not None else None
             print(
-                "Idle monitor readiness:",
+                "Idle monitor:",
                 f"first_data_s={idle_elapsed!r}",
                 f"nonzero_before_playback={idle_nonzero is not None}",
                 f"bytes={idle_bytes}",
                 flush=True,
             )
 
-            tone = root / "stimulus.wav"
-            make_tone(tone)
-            paplay_started = time.monotonic()
+            # Direct route baseline: playback is created on the capture sink.
+            direct_started = time.monotonic()
             paplay = subprocess.Popen([
                 "paplay", f"--device={capture_sink}", str(tone),
             ], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            first_data, first_nonzero, captured_bytes = read_until_nonzero(
+            direct_first, direct_nonzero, direct_bytes = read_until_nonzero(
                 parec.stdout, timeout=4.0,
             )
             _, paplay_error = paplay.communicate(timeout=5)
             if paplay.returncode != 0:
                 raise RuntimeError(
-                    f"paplay failed ({paplay.returncode}): "
+                    f"direct paplay failed ({paplay.returncode}): "
                     f"{paplay_error.decode(errors='replace')}"
                 )
-            first_data_after_play = (
-                first_data - paplay_started if first_data is not None else None
-            )
-            first_nonzero_after_play = (
-                first_nonzero - paplay_started if first_nonzero is not None else None
+            direct_latency = (
+                direct_nonzero - direct_started if direct_nonzero is not None else None
             )
             print(
-                "Prestarted parec stimulus response:",
-                f"first_data_after_paplay_s={first_data_after_play!r}",
-                f"first_nonzero_after_paplay_s={first_nonzero_after_play!r}",
-                f"captured_bytes={captured_bytes}",
+                "Direct route:",
+                f"first_nonzero_after_paplay_s={direct_latency!r}",
+                f"bytes={direct_bytes}",
                 flush=True,
             )
-            if first_nonzero_after_play is None:
-                raise AssertionError(
-                    "parec did not capture nonzero PCM from synthetic playback "
-                    "within 4 seconds"
+            if direct_nonzero is None:
+                raise AssertionError("Direct playback produced no nonzero monitor PCM")
+            stop_process(parec)
+            parec = None
+
+            # Experiment 2: mimic Firefox initially playing on the ordinary sink,
+            # then being moved by AVSI's router to its isolated capture sink.
+            parec = subprocess.Popen([
+                "parec", "--device", source, "--raw",
+                "--format=s16le", "--rate=48000", "--channels=2",
+            ], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+            paplay_started = time.monotonic()
+            paplay = subprocess.Popen([
+                "paplay", f"--device={output_sink}", str(tone),
+            ], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            sink_input = find_paplay_sink_input(env)
+            # Simulate the periodic router discovering the new Firefox stream.
+            time.sleep(0.5)
+            move_started = time.monotonic()
+            run(["pactl", "move-sink-input", sink_input, capture_sink], env)
+            move_completed = time.monotonic()
+            moved_first, moved_nonzero, moved_bytes = read_until_nonzero(
+                parec.stdout, timeout=3.0,
+            )
+            _, moved_paplay_error = paplay.communicate(timeout=5)
+            if paplay.returncode != 0:
+                raise RuntimeError(
+                    f"routed paplay failed ({paplay.returncode}): "
+                    f"{moved_paplay_error.decode(errors='replace')}"
                 )
-            print("RESULT: PASS — synthetic PCM reached the prestarted monitor capture")
+            after_move = (
+                moved_nonzero - move_completed if moved_nonzero is not None else None
+            )
+            print(
+                "Delayed sink-input move:",
+                f"paplay_to_move_s={move_started - paplay_started:.6f}",
+                f"move_command_s={move_completed - move_started:.6f}",
+                f"first_nonzero_after_move_s={after_move!r}",
+                f"bytes={moved_bytes}",
+                flush=True,
+            )
+            if after_move is None:
+                raise AssertionError("Moved paplay stream produced no monitor PCM")
+            print("RESULT: PASS — direct and delayed-routing paths both captured synthetic PCM")
         finally:
-            for process in (paplay, parec):
-                if process is not None and process.poll() is None:
-                    process.send_signal(signal.SIGINT)
-                    try:
-                        process.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=2)
+            stop_process(paplay)
+            stop_process(parec)
             for module_id in reversed(module_ids):
                 if module_id:
                     run(["pactl", "unload-module", module_id], env, check=False)
