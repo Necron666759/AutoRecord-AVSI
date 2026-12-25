@@ -79,6 +79,28 @@ class AdaptiveEventWaitTests(unittest.TestCase):
 
 
 class WasapiEventBufferTests(unittest.TestCase):
+    def test_microsoft_reference_process_loopback_format_is_tried_first(self):
+        attempts = wal.build_attempts()
+        first = attempts[0]
+        self.assertEqual(first.fmt.rate, 44100)
+        self.assertEqual(first.fmt.bits, 16)
+        self.assertFalse(first.fmt.is_float)
+        self.assertTrue(first.event_driven)
+        self.assertTrue(first.autoconvert)
+        self.assertFalse(first.src_default_quality)
+        self.assertTrue(first.flags() & wal.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM)
+        self.assertFalse(first.flags() & wal.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY)
+
+    def test_polling_fallback_includes_microsoft_reference_format(self):
+        attempts = wal.build_attempts()
+        reference = next(
+            attempt for attempt in attempts
+            if attempt.fmt.rate == 44100 and attempt.fmt.bits == 16
+            and attempt.autoconvert and not attempt.event_driven
+        )
+        self.assertEqual(reference.buffer_hns, 200 * 10_000)
+        self.assertFalse(reference.src_default_quality)
+
     def test_event_driven_shared_streams_use_zero_buffer_duration(self):
         attempts = wal.build_attempts()
         event_attempts = [attempt for attempt in attempts if attempt.event_driven]
