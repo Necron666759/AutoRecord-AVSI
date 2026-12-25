@@ -78,6 +78,7 @@ class RecorderGUI(tk.Tk):
         # have been applied, avoiding a visible intermediate configuration.
         self.withdraw()
         self.configure(bg=BG)
+        self.minsize(760, 640)
 
         self.lang_var = tk.StringVar(value=DEFAULT_LANGUAGE)
         self.service_var = tk.StringVar(value="suno")
