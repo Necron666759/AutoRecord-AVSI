@@ -434,7 +434,7 @@ class RecorderGUI(tk.Tk):
 
         # On a fresh setup, give the format grid enough height to show its
         # two-column layout without forcing the user to resize the splitter.
-        self.after_idle(self._set_initial_paned_sash)
+        self.after(120, self._set_initial_paned_sash)
 
     def _set_initial_paned_sash(self) -> None:
         if not self.paned.winfo_exists():
