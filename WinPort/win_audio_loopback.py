@@ -254,22 +254,66 @@ def build_attempts(channels: int = 2, target_rate: int = 96000) -> list[Attempt]
     # for process-loopback, where it looks like a successful but empty capture.
     # Polling mode is different: it does not use EVENTCALLBACK and therefore
     # keeps an explicit 200 ms buffer duration.
-    return [
-        # Keep the original AVSI priority: 96 kHz float32 event capture,
-        # then 96 kHz float32 polling, then 96 kHz PCM24 and 48 kHz float32.
-        # Event-driven shared streams must use a zero buffer duration.
+    # Keep the original AVSI choices at the front, then exhaust the useful
+    # format/mode combinations before falling back to 16-bit PCM.
+    #
+    # Event-driven shared streams use a zero buffer duration. Polling streams
+    # use an explicit 200 ms buffer. AUTOCONVERT and native-format attempts
+    # are both useful because drivers differ in which combinations they accept.
+    #
+    # The first six entries preserve the established priority:
+    # 96 kHz float32 (event/autoconvert, event/native, polling/autoconvert),
+    # 96 kHz PCM24 (event/autoconvert), then 48 kHz float32.
+    attempts = [
         Attempt(hi_f32, True, True, 0),
         Attempt(hi_f32, True, False, 0),
         Attempt(hi_f32, False, True, buf),
         Attempt(hi_s24, True, True, 0),
         Attempt(mid_f32, True, True, 0),
         Attempt(mid_f32, False, True, buf),
-        # 44.1 kHz PCM16 is retained only as a last-resort compatibility format.
+
+        # Complete 96 kHz float32 / PCM24 combinations.
+        Attempt(hi_f32, False, False, buf),
+        Attempt(hi_s24, True, False, 0),
+        Attempt(hi_s24, False, True, buf),
+        Attempt(hi_s24, False, False, buf),
+
+        # Complete 48 kHz float32 / PCM24 combinations.
+        Attempt(mid_f32, True, False, 0),
+        Attempt(mid_f32, False, False, buf),
+        Attempt(CaptureFormat(48000, channels, 24, False), True, True, 0),
+        Attempt(CaptureFormat(48000, channels, 24, False), True, False, 0),
+        Attempt(CaptureFormat(48000, channels, 24, False), False, True, buf),
+        Attempt(CaptureFormat(48000, channels, 24, False), False, False, buf),
+
+        # 44.1 kHz alternatives are useful for devices whose mix format is
+        # based on CD audio. Try float32 and PCM24 before any PCM16 attempt.
+        Attempt(CaptureFormat(44100, channels, 32, True), True, True, 0),
+        Attempt(CaptureFormat(44100, channels, 32, True), True, False, 0),
+        Attempt(CaptureFormat(44100, channels, 32, True), False, True, buf),
+        Attempt(CaptureFormat(44100, channels, 32, True), False, False, buf),
+        Attempt(CaptureFormat(44100, channels, 24, False), True, True, 0),
+        Attempt(CaptureFormat(44100, channels, 24, False), True, False, 0),
+        Attempt(CaptureFormat(44100, channels, 24, False), False, True, buf),
+        Attempt(CaptureFormat(44100, channels, 24, False), False, False, buf),
+
+        # PCM16 is deliberately last-resort. The Microsoft sample's
+        # AUTOCONVERT configuration omits SRC_DEFAULT_QUALITY.
+        Attempt(CaptureFormat(target_rate, channels, 16, False), True, True, 0, False),
+        Attempt(CaptureFormat(target_rate, channels, 16, False), True, False, 0),
+        Attempt(CaptureFormat(target_rate, channels, 16, False), False, True, buf, False),
+        Attempt(CaptureFormat(target_rate, channels, 16, False), False, False, buf),
+        Attempt(CaptureFormat(48000, channels, 16, False), True, True, 0, False),
+        Attempt(CaptureFormat(48000, channels, 16, False), True, False, 0),
+        Attempt(CaptureFormat(48000, channels, 16, False), False, True, buf, False),
+        Attempt(CaptureFormat(48000, channels, 16, False), False, False, buf),
         Attempt(lo_s16, True, True, 0, False),
         Attempt(lo_s16, True, False, 0),
         Attempt(lo_s16, False, True, buf, False),
         Attempt(lo_s16, False, False, buf),
     ]
+    # Guard against accidental duplicate configurations as this matrix evolves.
+    return list(dict.fromkeys(attempts))
 
 
 # --------------------------------------------------------------------------
