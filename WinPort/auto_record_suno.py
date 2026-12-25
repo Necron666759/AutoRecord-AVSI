@@ -538,6 +538,46 @@ def clear_firefox_cache() -> None:
     shutil.rmtree(FIREFOX_PROFILE_CACHE_DIR, ignore_errors=True)
     FIREFOX_BINARY_CACHE_FILE.unlink(missing_ok=True)
 
+def _find_single_existing_firefox_root_pid(firefox_binary: str) -> int | None:
+    """Return the sole top-level Firefox PID matching the selected executable."""
+    try:
+        processes = win_process.find_processes_by_name("firefox.exe")
+        firefox_pids = {item.pid for item in processes}
+        roots = [
+            item for item in processes
+            if item.ppid not in firefox_pids
+            and win_process.is_pid_alive(item.pid)
+            and (exe := win_process.get_process_exe_path(item.pid)) is not None
+            and os.path.normcase(os.path.abspath(exe))
+            == os.path.normcase(os.path.abspath(firefox_binary))
+        ]
+    except Exception as exc:
+        print(f"WARNING: не удалось определить исходный Firefox ({exc}).", file=sys.stderr)
+        return None
+    return roots[0].pid if len(roots) == 1 else None
+
+
+def _close_existing_firefox_after_copy(pid: int) -> None:
+    """Gracefully close the source Firefox only after its profile was copied."""
+    if not win_process.is_pid_alive(pid):
+        return
+    print(f"Аккуратно закрываю исходный Firefox (pid {pid}) после копирования профиля...")
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T"],
+            capture_output=True, text=True, timeout=10.0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and win_process.is_pid_alive(pid):
+        time.sleep(0.2)
+    if win_process.is_pid_alive(pid):
+        print("Исходный Firefox не закрылся штатно; завершаю оставшееся дерево процессов.", file=sys.stderr)
+        win_process.kill_process_tree(pid)
+    else:
+        print("Исходный Firefox закрыт.")
+
 
 def resolve_firefox_launch_plan(
     explicit_profile: str | None,
@@ -1031,9 +1071,14 @@ class GeckoSession:
         try:
             run_profile = profile_path
             if use_profile_copy:
-                print("Копирую профиль во временную папку (чтобы не закрывать основной Firefox)...")
+                print("Копирую профиль во временную папку...")
+                source_firefox_pid = _find_single_existing_firefox_root_pid(firefox_binary)
                 run_profile = make_profile_copy(profile_path)
                 self._profile_copy_dir = Path(run_profile).parent
+                # Как и в Linux-порту, исходный браузер закрывается только
+                # после успешного копирования профиля.
+                if source_firefox_pid is not None:
+                    _close_existing_firefox_after_copy(source_firefox_pid)
             self.run_profile = run_profile
 
             self._firefox_app_data_tmp, driver_env = _create_isolated_firefox_app_data()
