@@ -257,8 +257,7 @@ def _3gp_fallback_audio_args() -> list[str]:
              "-ar", str(LOSSY_TARGET_RATE), "-ac", "2"]
 
 
-# Контейнеры, физически способные нести сырой PCM-звук (для mux используется PCM24) без
-# каких-либо жалоб со стороны ffmpeg-мьюксера (проверено эмпирически).
+# Контейнеры, для которых проверена поддержка PCM24 в видеомультиплексировании.
 VIDEO_PCM_CAPABLE: frozenset[str] = frozenset({"mp4", "mkv", "avi", "mov"})
 
 _VIDEO_AUDIO_FALLBACK_FNS: dict[str, Callable[[], list[str]]] = {
