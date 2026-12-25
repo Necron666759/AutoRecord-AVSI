@@ -401,7 +401,7 @@ class AdaptiveEventWait:
                 self.polling = True
                 self.on_fallback(
                     f"событийный WASAPI не выдал PCM-пакетов за "
-                    f"{self.starvation_timeout:.1f}с; переключаюсь на опрос"
+                    f"{self.starvation_timeout:.1f}s; переключаюсь на опрос"
                 )
             else:
                 result = self.wait_for_event(self.event_handle, max(1, int(timeout * 1000)))
