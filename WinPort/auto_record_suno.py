@@ -81,12 +81,12 @@ install_console_translation()
 
 from format_options import (
     get_container, all_containers,
-    RAW_CAPTURE_RATE, RAW_CAPTURE_BIT_DEPTH, RAW_CAPTURE_WAV_CODEC,
 )
 from encode_helpers import (
     ffmpeg_raw_wav_args_dynamic,
     encode_final_audio,
     output_suffix_for_container,
+    wav_codec_for_sample_fmt,
 )
 from win_audio_loopback import (
     ProcessLoopbackCapture, DefaultDeviceLoopbackCapture, LoopbackCaptureError,
@@ -1564,7 +1564,7 @@ def record_and_save_track(
         capture = capture_factory()
         print(
             f"Запускаю запись (WASAPI [{capture.description}] -> [gate] -> ffmpeg -> "
-            f"WAV {RAW_CAPTURE_RATE}Hz/{RAW_CAPTURE_BIT_DEPTH}bit)..."
+            f"WAV {capture.sample_rate}Hz/{capture.channels}ch {capture.sample_fmt})..."
         )
         ffmpeg_proc = subprocess.Popen(
             ffmpeg_raw_wav_args_dynamic(
@@ -1648,9 +1648,9 @@ def record_and_save_track(
         tempo_filter_args = ["-filter:a", f"atempo={1 / args.rate}"]
 
     if args.container:
-        print(f"Кодирую в {args.container} (из WAV {RAW_CAPTURE_RATE}Hz/{RAW_CAPTURE_BIT_DEPTH}bit)...")
+        print(f"Кодирую в {args.container} (из WAV {capture.sample_rate}Hz/{capture.sample_fmt})...")
     else:
-        print(f"Контейнер не выбран — оставляю как WAV {RAW_CAPTURE_RATE}Hz/{RAW_CAPTURE_BIT_DEPTH}bit (без перекодирования).")
+        print(f"Контейнер не выбран — оставляю WAV {capture.sample_rate}Hz/{capture.sample_fmt} (без перекодирования).")
 
     # Если нужен atempo (rate != 1.0), а контейнер не выбран (чистый WAV),
     # atempo всё равно нужно применить — encode_final_audio() в этом
@@ -1661,7 +1661,7 @@ def record_and_save_track(
         subprocess.run(
             [ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y",
              "-i", str(raw_wav), *tempo_filter_args,
-             "-c:a", RAW_CAPTURE_WAV_CODEC, str(tempo_applied)],
+             "-c:a", wav_codec_for_sample_fmt(capture.sample_fmt), str(tempo_applied)],
             check=True,
         )
         raw_wav.unlink(missing_ok=True)
