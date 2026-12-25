@@ -1872,6 +1872,7 @@ def main() -> int:
     keepalive_proc = start_silence_keepalive(audio_isolator.null_sink_name)
     try:
         capture_profile = select_capture_profile(monitor_source)
+        print(f"Формат захвата выбран: {capture_profile.rate} Hz, {capture_profile.label}, {capture_profile.channels} ch ({capture_profile.frame_size} bytes/frame).")
     except Exception:
         if keepalive_proc is not None:
             keepalive_proc.stop()
