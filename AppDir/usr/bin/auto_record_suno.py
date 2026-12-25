@@ -2774,14 +2774,15 @@ def main() -> int:
         session.quit()
         raise
     print(f"Захват изолирован: {monitor_source} (только firefox-bin pid={session.firefox_pid} и его потомки)")
+    keepalive_proc = start_silence_keepalive(audio_isolator.null_sink_name)
     try:
         capture_profile = select_capture_profile(monitor_source)
     except Exception:
+        if keepalive_proc is not None:
+            keepalive_proc.stop()
         audio_isolator.stop()
         session.quit()
         raise
-
-    keepalive_proc = start_silence_keepalive(audio_isolator.null_sink_name)
     if keepalive_proc is not None:
         print(f"Держу виртуальный sink активным во время пауз (sink: {audio_isolator.null_sink_name}).")
 
