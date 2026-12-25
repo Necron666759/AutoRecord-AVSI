@@ -38,19 +38,48 @@ from typing import Callable
 # Качество "сырой" записи (до любого выбора контейнера пользователем)
 # --------------------------------------------------------------------------
 
-RAW_CAPTURE_RATE = 96000          # Hz
-RAW_CAPTURE_BIT_DEPTH = 24        # bit
-RAW_CAPTURE_PAREC_FORMAT = "s24le"     # формат для parec --format=
-RAW_CAPTURE_FFMPEG_PCM_FMT = "s24le"   # формат для ffmpeg -f (сырой поток с parec)
-RAW_CAPTURE_WAV_CODEC = "pcm_s24le"    # кодек для итогового wav-контейнера
-RAW_CAPTURE_CHANNELS = 2               # кол-во каналов (parec --channels=)
-RAW_CAPTURE_BYTES_PER_SAMPLE = RAW_CAPTURE_BIT_DEPTH // 8  # 24 bit -> 3 байта/сэмпл
-# Размер одного сэмпл-фрейма сырого PCM-потока в байтах (3 байта * 2 канала
-# = 6 для s24le/стерео). Любое чтение/запись/отбрасывание байт этого потока
-# (см. _relay_audio_to_encoder в auto_record_suno.py) должно идти строго
-# кратно этому значению — иначе поток "съезжает по фазе" и ffmpeg падает
-# с ошибками декодирования вроде "Invalid PCM packet".
-RAW_CAPTURE_FRAME_SIZE = RAW_CAPTURE_BYTES_PER_SAMPLE * RAW_CAPTURE_CHANNELS
+@dataclass(frozen=True)
+class CaptureProfile:
+    """Фактически согласованный формат потока parec и WAV."""
+    rate: int
+    channels: int
+    parec_format: str
+    ffmpeg_pcm_format: str
+    wav_codec: str
+    bit_depth: int
+    bytes_per_sample: int
+    label: str
+
+    @property
+    def frame_size(self) -> int:
+        return self.bytes_per_sample * self.channels
+
+
+# Кандидаты упорядочены по качеству: сначала максимальная частота,
+# затем точность представления. Это именно варианты PulseAudio/PipeWire,
+# а не обещание, что каждый сервер поддерживает их все.
+RAW_CAPTURE_CANDIDATES: tuple[CaptureProfile, ...] = tuple(
+    CaptureProfile(rate, 2, parec_fmt, ffmpeg_fmt, wav_codec, bits, width, label)
+    for rate in (96000, 48000, 44100)
+    for parec_fmt, ffmpeg_fmt, wav_codec, bits, width, label in (
+        ("s24le", "s24le", "pcm_s24le", 24, 3, "PCM 24-bit packed"),
+        ("float32le", "f32le", "pcm_f32le", 32, 4, "Float 32-bit"),
+        ("s24-32le", "s32le", "pcm_s24le", 24, 4, "PCM 24-bit in 32-bit word"),
+        ("s16le", "s16le", "pcm_s16le", 16, 2, "PCM 16-bit"),
+    )
+)
+
+# Совместимость с прежними импортами. Эти значения описывают приоритетный
+# профиль; runtime использует выбранный CaptureProfile.
+_DEFAULT_CAPTURE = RAW_CAPTURE_CANDIDATES[0]
+RAW_CAPTURE_RATE = _DEFAULT_CAPTURE.rate
+RAW_CAPTURE_BIT_DEPTH = _DEFAULT_CAPTURE.bit_depth
+RAW_CAPTURE_PAREC_FORMAT = _DEFAULT_CAPTURE.parec_format
+RAW_CAPTURE_FFMPEG_PCM_FMT = _DEFAULT_CAPTURE.ffmpeg_pcm_format
+RAW_CAPTURE_WAV_CODEC = _DEFAULT_CAPTURE.wav_codec
+RAW_CAPTURE_CHANNELS = _DEFAULT_CAPTURE.channels
+RAW_CAPTURE_BYTES_PER_SAMPLE = _DEFAULT_CAPTURE.bytes_per_sample
+RAW_CAPTURE_FRAME_SIZE = _DEFAULT_CAPTURE.frame_size
 
 # Частота/битность, до которых имеет смысл кодировать lossy-форматы
 # (выше — они всё равно не дадут прироста качества, только раздутый файл)
@@ -108,11 +137,8 @@ def _ogg_args() -> list[str]:
 
 
 def _flac_args() -> list[str]:
-    # Lossless — сохраняем родные 96kHz/24bit, даунсемплинг не делаем.
-    return [
-        "-c:a", "flac", "-compression_level", "8",
-        "-sample_fmt", "s32", "-ar", str(RAW_CAPTURE_RATE), "-ac", "2",
-    ]
+    # FLAC lossless: частота, канальность и разрядность берутся из WAV.
+    return ["-c:a", "flac", "-compression_level", "8"]
 
 
 AUDIO_CONTAINERS: list[ContainerOption] = [
@@ -285,15 +311,16 @@ def compatible_audio_choices(video_container_id: str) -> tuple[str, ...]:
     return VIDEO_AUDIO_COMPAT.get(video_container_id, ())
 
 
-def video_default_audio_args(video_container_id: str) -> list[str]:
+def video_default_audio_args(video_container_id: str, capture_profile: CaptureProfile | None = None) -> list[str]:
     """Аргументы ffmpeg для звука, когда пользователь НЕ выбрал явный
     audio-контейнер для видео. См. пояснение над VIDEO_PCM_CAPABLE:
     WAV 96kHz/24bit без перекодирования там, где контейнер это физически
     поддерживает; иначе — задокументированный fallback (см.
     video_default_audio_reason)."""
     if video_container_id in VIDEO_PCM_CAPABLE:
-        return ["-c:a", RAW_CAPTURE_WAV_CODEC, "-ar", str(RAW_CAPTURE_RATE),
-                 "-ac", str(RAW_CAPTURE_CHANNELS)]
+        profile = capture_profile or _DEFAULT_CAPTURE
+        return ["-c:a", profile.wav_codec, "-ar", str(profile.rate),
+                 "-ac", str(profile.channels)]
     fallback_fn = _VIDEO_AUDIO_FALLBACK_FNS.get(video_container_id)
     if fallback_fn is None:
         raise ValueError(f"Неизвестный видео-контейнер: {video_container_id}")
