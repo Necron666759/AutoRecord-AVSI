@@ -96,6 +96,7 @@ from auto_record_suno import (
 from format_options import (
     RAW_CAPTURE_RATE,
     RAW_CAPTURE_WAV_CODEC,
+    RAW_CAPTURE_CANDIDATES,
     FFMPEG_MUXER_NAME,
     compatible_audio_choices,
     get_container,
@@ -1292,6 +1293,7 @@ def record_and_save_video(
     stop_event: threading.Event | None = None,
     capture_profile=None,
 ) -> Path:
+    capture_profile = capture_profile or RAW_CAPTURE_CANDIDATES[0]
     print("Автообнаружение видео (ждите начала воспроизведения)...")
     deadline = time.monotonic() + 600
     previous_identity = getattr(session, "_autorecord_last_video_identity", None)
