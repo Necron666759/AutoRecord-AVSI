@@ -25,12 +25,11 @@ geckodriver по HTTP (протокол WebDriver Classic) — из pip-зави
     Требует Windows 10 версии 2004+ или Windows 11.
   - Поиск/закрытие процессов: вместо /proc используется win_process.py
     (ctypes + Toolhelp32Snapshot).
-  - Поиск профиля/бинарника Firefox упрощён: программа больше НЕ требует
-    заранее открытого основного Firefox и не закрывает его — профиль
-    берётся из profiles.ini (%APPDATA%\\Mozilla\\Firefox\\profiles.ini),
-    бинарник — из реестра/стандартных путей установки/PATH. Firefox
-    всегда запускается своим отдельным процессом с копией профиля,
-    поэтому открытый основной Firefox не мешает и не трогается.
+  - Профиль берётся из profiles.ini (%APPDATA%\\Mozilla\\Firefox\\profiles.ini),
+    бинарник — из реестра/стандартных путей установки/PATH. Если обнаружен
+    единственный основной firefox.exe с выбранным бинарником, его профиль
+    сначала копируется, а затем исходный браузер аккуратно закрывается;
+    собственная сессия запускается с временной копией профиля.
 
 ⚠️ Модули win_process.py и win_audio_loopback.py написаны по документации
 WinAPI/WASAPI, но не были протестированы на реальной Windows-машине (см.
@@ -586,10 +585,10 @@ def resolve_firefox_launch_plan(
 ) -> tuple[str, str, bool]:
     """Возвращает (profile_path, firefox_binary, use_profile_copy).
 
-    В отличие от Linux-версии, здесь не нужно ждать/закрывать уже
-    запущенный основной Firefox — профиль берётся из profiles.ini,
-    бинарник — из find_firefox_binary(). Если явно заданы
-    --profile/--firefox-binary, кэш не используется."""
+    Профиль берётся из profiles.ini, бинарник — из find_firefox_binary().
+    GeckoSession после успешного копирования профиля закрывает единственный
+    однозначно определённый основной Firefox с тем же бинарником. Если явно
+    заданы --profile/--firefox-binary, кэш не используется."""
     if not explicit_profile and not explicit_binary and use_cache:
         cached_binary = load_cached_firefox_binary()
         cached_profile = get_cached_firefox_profile()
