@@ -172,8 +172,7 @@ def start_video_capture(
             "-f", str(out_path),
         ]
         print(f"Захват видео запущен (wf-recorder / Wayland, {fps}fps)...")
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=1)
-    return _start_progress_reader(proc, "x11grab")
+        return subprocess.Popen(cmd)
 
     # --- x11 (в т.ч. XWayland) — как и раньше ---
     display = os.environ.get("DISPLAY", ":0")
@@ -187,4 +186,5 @@ def start_video_capture(
         str(out_path),
     ]
     print(f"Захват видео запущен (x11grab, {fps}fps)...")
-    return subprocess.Popen(cmd)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=1)
+    return _start_progress_reader(proc, "x11grab")
