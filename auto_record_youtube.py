@@ -1284,8 +1284,8 @@ def record_and_save_video(
     ffmpeg_bin: str,
     dest_dir: Path,
     monitor_source: str,
-    capture_profile,
     stop_event: threading.Event | None = None,
+    capture_profile=None,
 ) -> Path:
     print("Автообнаружение видео (ждите начала воспроизведения)...")
     deadline = time.monotonic() + 600
@@ -1832,7 +1832,7 @@ def main() -> int:
         while True:
             try:
                 final_out = record_and_save_video(
-                    session, args, ffmpeg_bin, dest_dir, monitor_source, capture_profile, stop_event,
+                    session, args, ffmpeg_bin, dest_dir, monitor_source, stop_event, capture_profile=capture_profile,
                 )
                 saved.append(final_out)
                 if stop_event.is_set():
