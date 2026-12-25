@@ -79,27 +79,44 @@ class AdaptiveEventWaitTests(unittest.TestCase):
 
 
 class WasapiEventBufferTests(unittest.TestCase):
-    def test_microsoft_reference_process_loopback_format_is_tried_first(self):
+    def test_original_quality_priority_is_preserved(self):
         attempts = wal.build_attempts()
-        first = attempts[0]
-        self.assertEqual(first.fmt.rate, 44100)
-        self.assertEqual(first.fmt.bits, 16)
-        self.assertFalse(first.fmt.is_float)
-        self.assertTrue(first.event_driven)
-        self.assertTrue(first.autoconvert)
-        self.assertFalse(first.src_default_quality)
-        self.assertTrue(first.flags() & wal.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM)
-        self.assertFalse(first.flags() & wal.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY)
+        expected = [
+            (96000, 32, True, True, True),
+            (96000, 32, True, False, True),
+            (48000, 32, True, True, True),
+            (96000, 24, True, True, False),
+            (44100, 16, True, True, False),
+            (44100, 16, True, False, False),
+        ]
+        actual = [
+            (a.fmt.rate, a.fmt.bits, a.event_driven, a.autoconvert, a.fmt.is_float)
+            for a in attempts[:len(expected)]
+        ]
+        self.assertEqual(actual, expected)
 
-    def test_polling_fallback_includes_microsoft_reference_format(self):
+    def test_pcm24_remains_before_pcm16_fallback(self):
         attempts = wal.build_attempts()
-        reference = next(
-            attempt for attempt in attempts
-            if attempt.fmt.rate == 44100 and attempt.fmt.bits == 16
-            and attempt.autoconvert and not attempt.event_driven
+        pcm24_index = next(i for i, a in enumerate(attempts) if a.fmt.bits == 24)
+        pcm16_index = next(i for i, a in enumerate(attempts) if a.fmt.bits == 16)
+        self.assertLess(pcm24_index, pcm16_index)
+
+    def test_polling_fallback_preserves_format_priority(self):
+        attempts = wal.build_attempts()
+        polling = [a for a in attempts if not a.event_driven]
+        self.assertEqual(
+            [(a.fmt.rate, a.fmt.bits, a.autoconvert) for a in polling],
+            [
+                (96000, 32, True),
+                (96000, 32, False),
+                (48000, 32, True),
+                (96000, 24, True),
+                (44100, 16, True),
+                (44100, 16, False),
+            ],
         )
-        self.assertEqual(reference.buffer_hns, 200 * 10_000)
-        self.assertFalse(reference.src_default_quality)
+        self.assertTrue(all(a.buffer_hns == 200 * 10_000 for a in polling))
+        self.assertTrue(all(not a.src_default_quality for a in polling if a.fmt.bits == 16 and a.autoconvert))
 
     def test_event_driven_shared_streams_use_zero_buffer_duration(self):
         attempts = wal.build_attempts()
