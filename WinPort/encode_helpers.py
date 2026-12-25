@@ -12,8 +12,8 @@ encode_helpers.py (Windows редакция)
 Отличия от исходной (Linux) версии:
   - функция resolve_video_mux_audio_args() (звук внутри видео) — как в Linux;
   - вместо parec_raw_capture_args()/ffmpeg_raw_wav_args() —
-    ffmpeg_raw_wav_args_dynamic(): вход описывается реальным форматом
-    захвата WASAPI, выход ВСЕГДА WAV в фактическом формате захвата (pcm_s24le), как в Linux.
+    ffmpeg_raw_wav_args_dynamic(): WAV сохраняет фактический формат WASAPI;
+    видео-мультиплексирование при необходимости использует PCM24 на той же частоте.
 """
 
 from __future__ import annotations
