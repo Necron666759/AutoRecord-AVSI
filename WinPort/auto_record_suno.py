@@ -1070,7 +1070,7 @@ class GeckoSession:
         try:
             run_profile = profile_path
             if use_profile_copy:
-                print("Копирую профиль во временную папку...")
+                print(tr(os.environ.get("AVSI_LANGUAGE", "ru"), "source_firefox_profile_copy"))
                 source_firefox_pid = _find_single_existing_firefox_root_pid(firefox_binary)
                 run_profile = make_profile_copy(profile_path)
                 self._profile_copy_dir = Path(run_profile).parent
