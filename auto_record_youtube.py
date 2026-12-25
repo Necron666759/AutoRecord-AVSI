@@ -1653,7 +1653,7 @@ def record_and_save_video(
     if audio_note:
         print(f"WARNING: {audio_note}", file=sys.stderr)
 
-    audio_desc = audio_container_id or (f"WAV {capture_profile.rate}Hz/{capture_profile.bit_depth}bit" if not audio_note else "fallback (см. предупреждение выше)")
+    audio_desc = audio_container_id or (f"PCM24 {capture_profile.rate}Hz (video mux)" if not audio_note else "fallback (см. предупреждение выше)")
     print(f"Кодирую звук ({audio_desc}) и сшиваю с видео в {container_id} ({final_out.name})...")
     # H.264 (все видео-контейнеры, кроме webm, который использует VP9)
     # записан video-only захватом в length-prefixed (avcC) форме, как её
@@ -1778,7 +1778,7 @@ def main() -> int:
              "avi/mov/flv/3gp) — не все видео-контейнеры поддерживают все audio-"
              "контейнеры (см. format_options.VIDEO_AUDIO_COMPAT), несовместимая пара "
              "будет отклонена с понятным сообщением. Если не задано — звук в видео "
-             "остаётся PCM WAV в формате захвата там, где контейнер это физически поддерживает "
+             "остаётся несжатый PCM-звук там, где контейнер это физически поддерживает "
              "(mp4/mkv/avi/mov); для webm/flv/3gp, чья спецификация в принципе не "
              "допускает сырой WAV/PCM, используется лучший практически доступный "
              "вариант (см. предупреждение в выводе).",
