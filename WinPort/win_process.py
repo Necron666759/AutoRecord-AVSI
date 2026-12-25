@@ -13,11 +13,10 @@ ctypes + WinAPI (CreateToolhelp32Snapshot / Process32First / Process32Next),
 Только стандартная библиотека Python (ctypes, subprocess) — без pip
 зависимостей.
 
-ВНИМАНИЕ: этот модуль написан по документированному поведению WinAPI, но
-не был протестирован на реальной Windows-машине (разработка велась в
-Linux-контейнере). Перед использованием в проде стоит прогнать
-find_processes_by_name()/get_process_exe_path()/get_children() на
-реальной Windows 10/11 и, при необходимости, поправить сигнатуры ctypes.
+ВНИМАНИЕ: этот модуль написан по документированному поведению WinAPI.
+Сигнатуры ctypes для HANDLE и указателей задаются явно, чтобы избежать
+усечения дескрипторов на 64-разрядной Windows. Модуль всё ещё требует
+проверки на реальной Windows 10/11.
 """
 
 from __future__ import annotations
@@ -38,7 +37,7 @@ class PROCESSENTRY32(ctypes.Structure):
         ("dwSize", wintypes.DWORD),
         ("cntUsage", wintypes.DWORD),
         ("th32ProcessID", wintypes.DWORD),
-        ("th32DefaultHeapID", ctypes.POINTER(wintypes.ULONG)),
+        ("th32DefaultHeapID", ctypes.c_size_t),
         ("th32ModuleID", wintypes.DWORD),
         ("cntThreads", wintypes.DWORD),
         ("th32ParentProcessID", wintypes.DWORD),
@@ -58,8 +57,22 @@ STILL_ACTIVE = 259  # GetExitCodeProcess вернул это значение = 
 # HANDLE не обрезался до 32 бит.
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True) if hasattr(ctypes, "WinDLL") else None
 if _k32 is not None:
+    # Все функции, возвращающие HANDLE, обязаны иметь restype=HANDLE:
+    # ctypes по умолчанию считает результат int (32 бита), что обрезает
+    # дескрипторы на 64-разрядной Windows.
+    _k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _k32.Process32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32)]
+    _k32.Process32First.restype = wintypes.BOOL
+    _k32.Process32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32)]
+    _k32.Process32Next.restype = wintypes.BOOL
+
     _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    ]
+    _k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     _k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
     _k32.GetExitCodeProcess.restype = wintypes.BOOL
     _k32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -84,7 +97,7 @@ def list_processes() -> list[ProcInfo]:
     """Перечисляет все видимые текущему пользователю процессы через
     CreateToolhelp32Snapshot — аналог обхода /proc в линуксовой версии."""
     _require_windows()
-    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    snapshot = _k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if snapshot == INVALID_HANDLE_VALUE:
         raise ctypes.WinError(ctypes.get_last_error())
 
@@ -92,13 +105,13 @@ def list_processes() -> list[ProcInfo]:
     try:
         entry = PROCESSENTRY32()
         entry.dwSize = ctypes.sizeof(PROCESSENTRY32)
-        found = kernel32.Process32First(snapshot, ctypes.byref(entry))
+        found = _k32.Process32First(snapshot, ctypes.byref(entry))
         while found:
             name = entry.szExeFile.decode("mbcs", errors="replace")
             entries.append(ProcInfo(pid=entry.th32ProcessID, ppid=entry.th32ParentProcessID, name=name))
-            found = kernel32.Process32Next(snapshot, ctypes.byref(entry))
+            found = _k32.Process32Next(snapshot, ctypes.byref(entry))
     finally:
-        kernel32.CloseHandle(snapshot)
+        _k32.CloseHandle(snapshot)
     return entries
 
 
@@ -137,18 +150,18 @@ def get_process_exe_path(pid: int) -> str | None:
     линуксовой версии. Возвращает None, если процесс уже завершился или
     доступ запрещён (например, процесс запущен от другого пользователя)."""
     _require_windows()
-    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    handle = _k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
         return None
     try:
         buf_len = wintypes.DWORD(MAX_PATH)
         buf = ctypes.create_unicode_buffer(MAX_PATH)
-        ok = kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len))
+        ok = _k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len))
         if not ok:
             return None
         return buf.value
     finally:
-        kernel32.CloseHandle(handle)
+        _k32.CloseHandle(handle)
 
 
 def is_pid_alive(pid: int) -> bool:
