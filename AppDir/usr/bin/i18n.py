@@ -58,7 +58,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "display_server_x11": "X11",
         "display_server_wayland": "Wayland",
         "video_audio_label": "Звук внутри видео:",
-        "audio_container_default": "(не выбрано) -> WAV, если контейнер поддерживает",
+        "audio_container_default": "(не выбрано) -> WAV",
 
         "start_btn": "▶ Запустить запись",
         "stop_btn": "■ Остановить",
@@ -120,7 +120,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "display_server_x11": "X11",
         "display_server_wayland": "Wayland",
         "video_audio_label": "Audio inside video:",
-        "audio_container_default": "(not selected) -> WAV, if supported by the container",
+        "audio_container_default": "(not selected) -> WAV",
 
         "start_btn": "▶ Start recording",
         "stop_btn": "■ Stop",
