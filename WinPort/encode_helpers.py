@@ -13,7 +13,7 @@ encode_helpers.py (Windows редакция)
   - функция resolve_video_mux_audio_args() (звук внутри видео) — как в Linux;
   - вместо parec_raw_capture_args()/ffmpeg_raw_wav_args() —
     ffmpeg_raw_wav_args_dynamic(): вход описывается реальным форматом
-    захвата WASAPI, выход ВСЕГДА WAV 96kHz/24bit (pcm_s24le), как в Linux.
+    захвата WASAPI, выход ВСЕГДА WAV в фактическом формате захвата (pcm_s24le), как в Linux.
 """
 
 from __future__ import annotations
@@ -85,17 +85,19 @@ def resolve_video_mux_audio_args(
     ffmpeg_bin: str,
     video_container_id: str,
     audio_container_id: str | None,
+    capture_sample_rate: int | None = None,
+    capture_channels: int = 2,
 ) -> tuple[list[str], str | None]:
     """Аргументы ffmpeg для звуковой дорожки при сшивании видео+звука в
     один файл video_container_id, и опциональная пояснительная заметка
-    (не None, только когда пришлось отступить от WAV 96kHz/24bit по
+    (не None, только когда пришлось отступить от WAV в фактическом формате захвата по
     причинам, продиктованным самим форматом контейнера — см.
     format_options.video_default_audio_reason).
 
     - audio_container_id задан явно (mp3/aac/ogg/flac) -> используется он,
       если совместим с video_container_id (format_options.VIDEO_AUDIO_COMPAT);
       иначе ValueError с понятным списком совместимых вариантов.
-    - audio_container_id не задан -> WAV 96kHz/24bit там, где контейнер
+    - audio_container_id не задан -> WAV в фактическом формате захвата там, где контейнер
       это физически поддерживает, иначе — задокументированный fallback.
     """
     if audio_container_id:
@@ -106,15 +108,31 @@ def resolve_video_mux_audio_args(
                 f"Audio-контейнер '{audio_container_id}' несовместим с "
                 f"видео-контейнером '{video_container_id}'. Совместимые "
                 f"варианты для {video_container_id}: {readable} (или не "
-                f"выбирать ничего -> WAV 96kHz/24bit, если контейнер это "
+                f"выбирать ничего -> WAV в фактическом формате захвата, если контейнер это "
                 f"поддерживает)."
             )
         container = get_container(audio_container_id)
         return _resolve_aac_placeholder(ffmpeg_bin, list(container.audio_args_fn())), None
 
-    args = video_default_audio_args(video_container_id)
+    args = video_default_audio_args(
+        video_container_id, capture_sample_rate or RAW_CAPTURE_RATE, capture_channels,
+    )
     note = video_default_audio_reason(video_container_id)
     return _resolve_aac_placeholder(ffmpeg_bin, args), note
+
+
+def wav_codec_for_sample_fmt(sample_fmt: str) -> str:
+    """Return a WAV codec that preserves the WASAPI sample representation."""
+    codecs = {
+        "f32le": "pcm_f32le",
+        "s24le": "pcm_s24le",
+        "s32le": "pcm_s32le",
+        "s16le": "pcm_s16le",
+    }
+    try:
+        return codecs[sample_fmt]
+    except KeyError as exc:
+        raise ValueError(f"Unsupported WASAPI sample format for WAV: {sample_fmt}") from exc
 
 
 def ffmpeg_raw_wav_args_dynamic(
@@ -125,17 +143,18 @@ def ffmpeg_raw_wav_args_dynamic(
     sample_fmt: str,
     wav_codec: str | None = None,
 ) -> list[str]:
-    """Аргументы ffmpeg: принимает сырой PCM из WASAPI-захвата на stdin
-    (описывается РЕАЛЬНЫМ форматом захвата: обычно 96000 Гц float32, но при
-    отказе системы — запасной формат) и ВСЕГДА пишет WAV 96 кГц / 24 бит
-    (pcm_s24le), как в Linux-версии. Если захват уже 96 кГц, ресемплинга нет —
-    остаётся только float32 -> 24 бит."""
+    """Write WAV using the exact rate, channel count and sample format delivered by WASAPI.
+
+    No implicit resampling or bit-depth conversion is performed. A codec override
+    is available only for callers that explicitly request a different WAV encoding.
+    """
+    codec = wav_codec or wav_codec_for_sample_fmt(sample_fmt)
     return [
         ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y",
         "-f", sample_fmt, "-ar", str(sample_rate), "-ac", str(channels),
         "-i", "-",
-        "-ar", str(RAW_CAPTURE_RATE), "-ac", "2",
-        "-c:a", wav_codec or RAW_CAPTURE_WAV_CODEC,
+        "-ar", str(sample_rate), "-ac", str(channels),
+        "-c:a", codec,
         str(raw_wav_path),
     ]
 
