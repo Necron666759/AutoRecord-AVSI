@@ -93,6 +93,7 @@ from auto_record_suno import (
 from format_options import (
     RAW_CAPTURE_RATE,
     RAW_CAPTURE_WAV_CODEC,
+    RAW_CAPTURE_CANDIDATES,
     FFMPEG_MUXER_NAME,
     compatible_audio_choices,
     get_container,
@@ -103,6 +104,7 @@ from encode_helpers import (
     encode_final_audio,
     output_suffix_for_container,
     resolve_video_mux_audio_args,
+    select_capture_profile,
 )
 from screen_capture import start_video_capture
 
@@ -761,7 +763,9 @@ def record_and_save_video(
     dest_dir: Path,
     monitor_source: str,
     stop_event: threading.Event | None = None,
+    capture_profile=None,
 ) -> Path:
+    capture_profile = capture_profile or RAW_CAPTURE_CANDIDATES[0]
     print("Автообнаружение видео (ждите начала воспроизведения)...")
     deadline = time.monotonic() + 600
     previous_identity = getattr(session, "_autorecord_last_video_identity", None)
@@ -803,8 +807,8 @@ def record_and_save_video(
     parec_proc = ffmpeg_audio_proc = ffmpeg_video_proc = None
     try:
         # --- аудио: сырой захват в 96kHz/24bit, без гейтинга пауз (см. шапку) ---
-        parec_proc = subprocess.Popen(parec_raw_capture_args(monitor_source), stdout=subprocess.PIPE)
-        ffmpeg_audio_proc = subprocess.Popen(ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav), stdin=parec_proc.stdout)
+        parec_proc = subprocess.Popen(parec_raw_capture_args(monitor_source, capture_profile), stdout=subprocess.PIPE)
+        ffmpeg_audio_proc = subprocess.Popen(ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav, capture_profile), stdin=parec_proc.stdout)
         parec_proc.stdout.close()  # чтобы SIGPIPE корректно доходил при завершении ffmpeg
 
         detected_at = float(info.get("currentTime") or 0.0)
@@ -943,11 +947,11 @@ def record_and_save_video(
         raise RuntimeError("Видеофайл записи пуст или не создан.")
 
     audio_container_id = getattr(args, "audio_container", None)
-    audio_mux_args, audio_note = resolve_video_mux_audio_args(ffmpeg_bin, container_id, audio_container_id)
+    audio_mux_args, audio_note = resolve_video_mux_audio_args(ffmpeg_bin, container_id, audio_container_id, capture_profile)
     if audio_note:
         print(f"WARNING: {audio_note}", file=sys.stderr)
 
-    audio_desc = audio_container_id or ("WAV 96kHz/24bit" if not audio_note else "fallback (см. предупреждение выше)")
+    audio_desc = audio_container_id or (f"WAV {capture_profile.rate}Hz/{capture_profile.bit_depth}bit" if not audio_note else "fallback (см. предупреждение выше)")
     print(f"Кодирую звук ({audio_desc}) и сшиваю с видео в {container_id} ({final_out.name})...")
     # H.264 (все видео-контейнеры, кроме webm, который использует VP9)
     # записан video-only захватом в length-prefixed (avcC) форме, как её
@@ -1157,6 +1161,12 @@ def main() -> int:
         session.quit()
         raise
     print(f"Захват звука изолирован: {monitor_source}")
+    try:
+        capture_profile = select_capture_profile(monitor_source)
+    except Exception:
+        audio_isolator.stop()
+        session.quit()
+        raise
 
     keepalive_proc = start_silence_keepalive(audio_isolator.null_sink_name)
 
@@ -1169,7 +1179,7 @@ def main() -> int:
         while True:
             try:
                 final_out = record_and_save_video(
-                    session, args, ffmpeg_bin, dest_dir, monitor_source, stop_event,
+                    session, args, ffmpeg_bin, dest_dir, monitor_source, stop_event, capture_profile=capture_profile,
                 )
                 saved.append(final_out)
                 if stop_event.is_set():
