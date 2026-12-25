@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -92,6 +93,7 @@ from auto_record_suno import (
     _ffmpeg_has_encoder,
     ensure_ffmpeg_with_mp3,
 )
+from i18n import tr
 from format_options import (
     RAW_CAPTURE_RATE,
     RAW_CAPTURE_BIT_DEPTH,
@@ -1173,8 +1175,11 @@ def main() -> int:
                 # следующего видео — закрываем браузер в общем finally.
                 if stop_event.is_set():
                     print(
-                        f"\nОстановка запрошена пользователем; прекращаю сессию "
-                        f"после ошибки завершения записи: {exc}",
+                        tr(
+                            os.environ.get("AVSI_LANGUAGE", "ru"),
+                            "youtube_stop_finalize_error",
+                            exc=exc,
+                        ),
                         file=sys.stderr,
                     )
                     break
