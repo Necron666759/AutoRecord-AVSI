@@ -2872,14 +2872,15 @@ def main() -> int:
         session.quit()
         raise
     print(f"Захват изолирован: {monitor_source} (только firefox-bin pid={session.firefox_pid} и его потомки)")
+    keepalive_proc = start_silence_keepalive(audio_isolator.null_sink_name)
     try:
         capture_profile = select_capture_profile(monitor_source)
     except Exception:
+        if keepalive_proc is not None:
+            keepalive_proc.stop()
         audio_isolator.stop()
         session.quit()
         raise
-
-    keepalive_proc = start_silence_keepalive(audio_isolator.null_sink_name)
     _audio_timing_event(
         "silence_keepalive_started",
         started=keepalive_proc is not None,
