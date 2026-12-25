@@ -1,4 +1,3 @@
-import struct
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -40,55 +39,104 @@ class CaptureFormatMatrixTests(unittest.TestCase):
                 self.assertEqual(ffmpeg[ffmpeg.index("-ac") + 1], str(profile.channels))
                 self.assertEqual(ffmpeg[ffmpeg.index("-c:a") + 1], profile.wav_codec)
 
-    def test_preflight_selects_first_profile_that_returns_pcm(self):
-        class FakeProcess:
-            def __init__(self, payload):
-                self.payload = payload
-                self.returncode = -15
+    @staticmethod
+    def _source_list():
+        return "4\\tmonitor.test\\tmodule-null-sink.c\\ts16le 2ch 44100Hz\\tRUNNING\\n"
 
-            def communicate(self, timeout=None):
-                return self.payload, b""
+    @staticmethod
+    def _source_output(pid, profile):
+        return (
+            "Source Output #7\\n"
+            "    Source: 4\\n"
+            f"    Sample Specification: {profile.parec_format} {profile.channels}ch {profile.rate}Hz\\n"
+            "    Properties:\\n"
+            f'        application.process.id = "{pid}"\\n'
+        )
+
+    def test_preflight_selects_profile_after_exact_server_stream_registration(self):
+        class FakeProcess:
+            pid = 4321
+            returncode = None
 
             def poll(self):
                 return self.returncode
 
+            def terminate(self):
+                self.returncode = -15
+
+            def wait(self, timeout=None):
+                return self.returncode
+
         first = RAW_CAPTURE_CANDIDATES[0]
-        with mock.patch("encode_helpers.subprocess.Popen", return_value=FakeProcess(bytes(first.frame_size))) as popen:
+        process = FakeProcess()
+        run_results = [
+            mock.Mock(stdout=self._source_list()),
+            mock.Mock(stdout=self._source_output(process.pid, first)),
+        ]
+        with (
+            mock.patch("encode_helpers.subprocess.Popen", return_value=process) as popen,
+            mock.patch("encode_helpers.subprocess.run", side_effect=run_results),
+        ):
             selected = select_capture_profile("monitor.test")
         self.assertEqual(selected, first)
         popen.assert_called_once()
 
-    def test_preflight_falls_back_when_candidate_produces_no_pcm(self):
+    def test_preflight_falls_back_when_candidate_process_exits(self):
         class FakeProcess:
-            def __init__(self, payload):
-                self.payload = payload
-                self.returncode = -15
-
-            def communicate(self, timeout=None):
-                return self.payload, b"unsupported"
+            def __init__(self, pid, returncode):
+                self.pid = pid
+                self.returncode = returncode
 
             def poll(self):
                 return self.returncode
 
+            def terminate(self):
+                self.returncode = -15
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def communicate(self, timeout=None):
+                return None, b"unsupported format"
+
         second = RAW_CAPTURE_CANDIDATES[1]
-        processes = [FakeProcess(b""), FakeProcess(bytes(second.frame_size))]
-        with mock.patch("encode_helpers.subprocess.Popen", side_effect=processes):
+        failed = FakeProcess(4321, 1)
+        active = FakeProcess(4322, None)
+        run_results = [
+            mock.Mock(stdout=self._source_list()),
+            mock.Mock(stdout=self._source_output(active.pid, second)),
+        ]
+        with (
+            mock.patch("encode_helpers.subprocess.Popen", side_effect=[failed, active]),
+            mock.patch("encode_helpers.subprocess.run", side_effect=run_results),
+        ):
             selected = select_capture_profile("monitor.test")
         self.assertEqual(selected, second)
 
-    def test_preflight_fails_instead_of_guessing_when_all_formats_fail(self):
+    def test_preflight_fails_instead_of_guessing_when_no_candidate_attaches(self):
         class FakeProcess:
-            returncode = -15
-
-            def communicate(self, timeout=None):
-                return b"", b"unsupported"
+            pid = 4321
+            returncode = 1
 
             def poll(self):
                 return self.returncode
 
-        with mock.patch("encode_helpers.subprocess.Popen", side_effect=lambda *a, **k: FakeProcess()):
+            def communicate(self, timeout=None):
+                return None, b"unsupported format"
+
+            def terminate(self):
+                self.returncode = -15
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        with (
+            mock.patch("encode_helpers.subprocess.Popen", side_effect=lambda *a, **k: FakeProcess()) as popen,
+            mock.patch("encode_helpers.subprocess.run", return_value=mock.Mock(stdout=self._source_list())),
+        ):
             with self.assertRaisesRegex(RuntimeError, "ни один формат"):
                 select_capture_profile("monitor.test")
+        self.assertEqual(popen.call_count, len(RAW_CAPTURE_CANDIDATES))
 
     def test_video_pcm_mux_uses_container_safe_pcm24_at_selected_rate(self):
         float_profile = next(p for p in RAW_CAPTURE_CANDIDATES if p.rate == 48000 and p.parec_format == "float32le")
