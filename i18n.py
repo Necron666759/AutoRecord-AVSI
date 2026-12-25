@@ -58,7 +58,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "display_server_x11": "X11",
         "display_server_wayland": "Wayland",
         "video_audio_label": "Звук внутри видео:",
-        "audio_container_default": "(не выбрано) -> WAV 96 kHz, где контейнер это поддерживает",
+        "audio_container_default": "(не выбрано) -> WAV в фактическом формате аудио, если контейнер поддерживает",
 
         "start_btn": "▶ Запустить запись",
         "stop_btn": "■ Остановить",
@@ -120,7 +120,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "display_server_x11": "X11",
         "display_server_wayland": "Wayland",
         "video_audio_label": "Audio inside video:",
-        "audio_container_default": "(not selected) -> WAV 96 kHz where supported",
+        "audio_container_default": "(not selected) -> WAV in the actual audio format, if supported by the container",
 
         "start_btn": "▶ Start recording",
         "stop_btn": "■ Stop",
@@ -496,7 +496,7 @@ _CONSOLE_EN_EXTRA_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Audio-контейнер", "Audio container"),
     ("несовместим с видео-контейнером", "is incompatible with video container"),
     ("Совместимые варианты для", "Compatible options for"),
-    ("(или не выбирать ничего -> WAV 96 kHz, если контейнер это поддерживает).", "(or select nothing -> WAV 96 kHz, if supported by the container)."),
+    ("(или не выбирать ничего -> WAV в фактическом формате аудио, если контейнер это поддерживает).", "(or select nothing -> WAV in the actual audio format, if supported by the container)."),
     ("Контейнер", "Container"),
     ("не является аудио-контейнером", "is not an audio container"),
     ("WASAPI-захват доступен только на Windows.", "WASAPI capture is available on Windows only."),
