@@ -98,7 +98,11 @@ class YouTubeRecordingBoundaryTests(unittest.TestCase):
         import struct
         import tempfile
 
-        for path in (ROOT / "auto_record_youtube.py", ROOT / "AppDir/usr/bin/auto_record_youtube.py"):
+        for path in (
+            ROOT / "auto_record_youtube.py",
+            ROOT / "AppDir/usr/bin/auto_record_youtube.py",
+            ROOT / "WinPort/auto_record_youtube.py",
+        ):
             with self.subTest(path=path.relative_to(ROOT)), tempfile.TemporaryDirectory() as tmp:
                 fmt = struct.pack("<HHIIHH", 3, 2, 48000, 384000, 8, 32)
                 payload = bytes(8 * 480)
