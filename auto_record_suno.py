@@ -95,6 +95,7 @@ from encode_helpers import (
     ffmpeg_raw_wav_args,
     encode_final_audio,
     output_suffix_for_container,
+    select_capture_profile,
 )
 
 
@@ -2574,6 +2575,7 @@ def record_and_save_track(
     ffmpeg_bin: str,
     dest_dir: Path,
     monitor_source: str,
+    capture_profile,
     stop_event: "threading.Event | None" = None,
 ) -> Path:
     """Ждёт начала воспроизведения одного трека, записывает его в
@@ -2617,7 +2619,7 @@ def record_and_save_track(
         print(f"Удаляю старый временный файл записи: {raw_wav}")
         raw_wav.unlink()
 
-    print(f"Запускаю запись (parec -> [gate] -> ffmpeg, {RAW_CAPTURE_RATE}Hz/{RAW_CAPTURE_BIT_DEPTH}bit)...")
+    print(f"Запускаю запись (parec -> [gate] -> ffmpeg, {capture_profile.rate}Hz/{capture_profile.bit_depth}bit, {capture_profile.label})...")
     parec_proc = None
     ffmpeg_proc = None
     relay_thread = None
@@ -2632,7 +2634,7 @@ def record_and_save_track(
             player_to_spawn_elapsed_ns=time.monotonic_ns() - playback_confirmed_ns,
         )
         parec_proc = subprocess.Popen(
-            parec_raw_capture_args(monitor_source),
+            parec_raw_capture_args(monitor_source, capture_profile),
             stdout=subprocess.PIPE,
         )
         _audio_timing_event(
@@ -2642,7 +2644,7 @@ def record_and_save_track(
             player_to_spawn_elapsed_ns=time.monotonic_ns() - playback_confirmed_ns,
         )
         ffmpeg_proc = subprocess.Popen(
-            ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav),
+            ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav, capture_profile),
             stdin=subprocess.PIPE,
         )
         _audio_timing_event(
@@ -2660,6 +2662,7 @@ def record_and_save_track(
         relay_thread = threading.Thread(
             target=_relay_audio_to_encoder,
             args=(parec_proc.stdout, ffmpeg_proc.stdin, gate, relay_stop_event),
+            kwargs={"frame_size": capture_profile.frame_size},
             daemon=True,
         )
         relay_thread.start()
@@ -2740,9 +2743,9 @@ def record_and_save_track(
         tempo_filter_args = ["-filter:a", f"atempo={1/args.rate}"]
 
     if args.container:
-        print(f"Кодирую в {args.container} (320kbit CBR / 48kHz, из 96kHz/24bit источника)...")
+        print(f"Кодирую в {args.container} из WAV {capture_profile.rate}Hz/{capture_profile.bit_depth}bit...")
     else:
-        print("Контейнер не выбран — оставляю как WAV 96kHz/24bit (без перекодирования).")
+        print(f"Контейнер не выбран — оставляю WAV {capture_profile.rate}Hz/{capture_profile.bit_depth}bit (без перекодирования).")
 
     # Если нужен atempo (rate != 1.0), а контейнер не выбран (чистый WAV),
     # atempo всё равно нужно применить — encode_final_audio() в этом
@@ -2753,7 +2756,7 @@ def record_and_save_track(
         subprocess.run(
             [ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y",
              "-i", str(raw_wav), *tempo_filter_args,
-             "-c:a", RAW_CAPTURE_WAV_CODEC, str(tempo_applied)],
+             "-c:a", capture_profile.wav_codec, str(tempo_applied)],
             check=True,
         )
         raw_wav.unlink(missing_ok=True)
@@ -2893,7 +2896,7 @@ def main() -> int:
         while True:
             try:
                 final_out = record_and_save_track(
-                    session, args, ffmpeg_bin, dest_dir, monitor_source, stop_event,
+                    session, args, ffmpeg_bin, dest_dir, monitor_source, capture_profile, stop_event,
                 )
                 saved_tracks.append(final_out)
                 if stop_event.is_set():
