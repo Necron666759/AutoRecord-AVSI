@@ -71,6 +71,44 @@ class WindowsStopRegressionTests(unittest.TestCase):
         ))
 
 
+class SourceFirefoxShutdownTests(unittest.TestCase):
+    def test_source_browser_is_closed_only_after_profile_copy(self):
+        source = (ROOT / "WinPort" / "auto_record_suno.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        session = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "GeckoSession"
+        )
+        init = next(node for node in session.body if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+        calls = [
+            node for node in ast.walk(init)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"make_profile_copy", "_close_existing_firefox_after_copy"}
+        ]
+        copy_call = next(node for node in calls if node.func.id == "make_profile_copy")
+        close_call = next(node for node in calls if node.func.id == "_close_existing_firefox_after_copy")
+        self.assertLess(copy_call.lineno, close_call.lineno)
+        self.assertIn("_find_single_existing_firefox_root_pid(firefox_binary)", source)
+
+    def test_source_firefox_close_uses_graceful_taskkill_before_force_fallback(self):
+        source = (ROOT / "WinPort" / "auto_record_suno.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        helper = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_close_existing_firefox_after_copy"
+        )
+        taskkill_calls = [
+            node for node in ast.walk(helper)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run"
+        ]
+        self.assertTrue(taskkill_calls)
+        self.assertIn('["taskkill", "/PID", str(pid), "/T"]', ast.unparse(taskkill_calls[0]))
+        self.assertIn("win_process.kill_process_tree(pid)", ast.unparse(helper))
+
+
 class PerUserInstallerTests(unittest.TestCase):
     def test_msi_targets_roaming_appdata_and_per_user_scope(self):
         source = (ROOT / "WinPort" / "build-windows.sh").read_text(encoding="utf-8")
