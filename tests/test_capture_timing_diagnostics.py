@@ -64,5 +64,28 @@ class VideoFirstFrameProgressTests(unittest.TestCase):
         self.assertNotIn("video_first_encoded_frame", output.getvalue())
 
 
+    def test_wayland_logs_process_start_without_claiming_first_frame(self):
+        module = load_module("avsi_screen_capture_linux_wayland_test", ROOT / "screen_capture.py")
+        module.detect_session_type = lambda _override=None: "wayland"
+        module.wayland_recorder_available = lambda: True
+        module.video_codec_args = lambda _container_id: []
+        module.subprocess.Popen = lambda _cmd: SimpleNamespace(pid=123)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            proc = module.start_video_capture(
+                "ffmpeg", "mkv",
+                {"capture_x": 0, "capture_y": 0, "capture_width": 640, "capture_height": 360},
+                30, Path("diagnostic-video.mkv"), "wayland",
+            )
+        self.assertEqual(proc.pid, 123)
+        records = [line for line in output.getvalue().splitlines()
+                   if line.startswith("[AVSI_CAPTURE_TIMING] ")]
+        self.assertEqual(len(records), 1)
+        event = json.loads(records[0].split(" ", 1)[1])
+        self.assertEqual(event["event"], "video_capture_process_started")
+        self.assertEqual(event["backend"], "wf-recorder")
+        self.assertFalse(event["first_frame_timestamp_available"])
+
+
 if __name__ == "__main__":
     unittest.main()
