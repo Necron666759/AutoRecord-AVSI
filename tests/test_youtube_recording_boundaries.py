@@ -57,7 +57,7 @@ def load_helpers(path):
         "_wav_audio_frame_count",
         "_wav_audio_duration",
     }
-    optional = {"_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture", "_audio_timing_event", "_relay_parec_to_ffmpeg", "_wait_for_parec_pulse_stream", "_watch_parec_stdout_readable", "_parse_parec_pulse_snapshot", "_watch_parec_pulse_state"}
+    optional = {"_wav_audio_metadata", "_pulse_monitor_latency_seconds", "_parse_pulse_monitor_latency", "_stop_parec_capture", "_audio_timing_event", "_relay_parec_to_ffmpeg", "_wait_for_parec_pulse_stream", "_watch_parec_stdout_readable", "_parse_parec_pulse_snapshot", "_watch_parec_pulse_state"}
     functions = [
         node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in required | optional
@@ -75,6 +75,7 @@ def load_helpers(path):
         "subprocess": __import__("subprocess"),
         "signal": __import__("signal"),
         "wave": __import__("wave"),
+        "struct": __import__("struct"),
         "json": __import__("json"),
         "re": __import__("re"),
         "os": __import__("os"),
@@ -92,6 +93,25 @@ def load_helpers(path):
 
 
 class YouTubeRecordingBoundaryTests(unittest.TestCase):
+    def test_float32_wav_metadata_is_counted_even_when_wave_module_rejects_it(self):
+        import struct
+        import tempfile
+
+        for path in (ROOT / "auto_record_youtube.py", ROOT / "AppDir/usr/bin/auto_record_youtube.py"):
+            with self.subTest(path=path.relative_to(ROOT)), tempfile.TemporaryDirectory() as tmp:
+                fmt = struct.pack("<HHIIHH", 3, 2, 48000, 384000, 8, 32)
+                payload = bytes(8 * 480)
+                chunks = b"fmt " + struct.pack("<I", len(fmt)) + fmt
+                chunks += b"data" + struct.pack("<I", len(payload)) + payload
+                wav_bytes = b"RIFF" + struct.pack("<I", 4 + len(chunks)) + b"WAVE" + chunks
+                wav_path = Path(tmp) / "float.wav"
+                wav_path.write_bytes(wav_bytes)
+                _, helpers, _ = load_helpers(path)
+                metadata = helpers["_wav_audio_metadata"](wav_path)
+                self.assertEqual(metadata, (480, 48000, 2, 4, 3))
+                self.assertEqual(helpers["_wav_audio_frame_count"](wav_path), 480)
+                self.assertAlmostEqual(helpers["_wav_audio_duration"](wav_path), 0.01)
+
     def test_linux_pulse_snapshot_helpers_have_regex_dependency_imported(self):
         for path in DIAGNOSTIC_SCRIPTS:
             with self.subTest(path=path.relative_to(ROOT)):
