@@ -1809,7 +1809,12 @@ def main() -> int:
         session.quit()
         raise
     print(f"Захват звука изолирован: {monitor_source}")
-    capture_profile = select_capture_profile(monitor_source)
+    try:
+        capture_profile = select_capture_profile(monitor_source)
+    except Exception:
+        audio_isolator.stop()
+        session.quit()
+        raise
     _audio_timing_event(
         "pulse_audio_isolation_ready", firefox_pid=session.firefox_pid,
         monitor_source=monitor_source,
