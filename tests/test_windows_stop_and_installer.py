@@ -138,5 +138,78 @@ class PerUserInstallerTests(unittest.TestCase):
         self.assertIn('DeleteRegKey HKCU "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall', source)
 
 
+
+class WindowsProcessApiPrototypeTests(unittest.TestCase):
+    def _module(self):
+        source = (ROOT / "WinPort" / "win_process.py").read_text(encoding="utf-8")
+        return source, ast.parse(source)
+
+    def test_handle_returning_and_handle_consuming_apis_have_explicit_prototypes(self):
+        _source, tree = self._module()
+        setup = next(
+            node for node in tree.body
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and ast.unparse(node.test) == "_k32 is not None"
+        )
+        assignments = {}
+        for node in ast.walk(setup):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                target = node.targets[0]
+                if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Attribute):
+                    if isinstance(target.value.value, ast.Name) and target.value.value.id == "_k32":
+                        assignments[f"{target.value.attr}.{target.attr}"] = ast.unparse(node.value)
+
+        expected = {
+            "CreateToolhelp32Snapshot.restype": "wintypes.HANDLE",
+            "Process32First.restype": "wintypes.BOOL",
+            "Process32Next.restype": "wintypes.BOOL",
+            "OpenProcess.restype": "wintypes.HANDLE",
+            "QueryFullProcessImageNameW.restype": "wintypes.BOOL",
+            "GetExitCodeProcess.restype": "wintypes.BOOL",
+            "CloseHandle.restype": "wintypes.BOOL",
+        }
+        for key, value in expected.items():
+            with self.subTest(api=key):
+                self.assertEqual(assignments.get(key), value)
+
+    def test_process_enumeration_and_image_lookup_use_typed_api_instance(self):
+        _source, tree = self._module()
+        functions = {
+            node.name: node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        for function_name, expected_calls in {
+            "list_processes": {
+                "_k32.CreateToolhelp32Snapshot", "_k32.Process32First",
+                "_k32.Process32Next", "_k32.CloseHandle",
+            },
+            "get_process_exe_path": {
+                "_k32.OpenProcess", "_k32.QueryFullProcessImageNameW",
+                "_k32.CloseHandle",
+            },
+        }.items():
+            actual = {
+                ast.unparse(node.func) for node in ast.walk(functions[function_name])
+                if isinstance(node, ast.Call)
+            }
+            with self.subTest(function=function_name):
+                self.assertTrue(expected_calls.issubset(actual))
+
+    def test_process_entry_heap_field_uses_pointer_sized_integer(self):
+        _source, tree = self._module()
+        entry = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "PROCESSENTRY32"
+        )
+        fields = next(
+            node.value for node in entry.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "_fields_" for target in node.targets)
+        )
+        heap_field = next(item for item in fields.elts if ast.literal_eval(item.elts[0]) == "th32DefaultHeapID")
+        self.assertEqual(ast.unparse(heap_field.elts[1]), "ctypes.c_size_t")
+
+
 if __name__ == "__main__":
     unittest.main()
