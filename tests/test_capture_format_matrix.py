@@ -41,16 +41,16 @@ class CaptureFormatMatrixTests(unittest.TestCase):
 
     @staticmethod
     def _source_list():
-        return "4\\tmonitor.test\\tmodule-null-sink.c\\ts16le 2ch 44100Hz\\tRUNNING\\n"
+        return "4\tmonitor.test\tmodule-null-sink.c\ts16le 2ch 44100Hz\tRUNNING\n"
 
     @staticmethod
     def _source_output(pid, profile):
         return (
-            "Source Output #7\\n"
-            "    Source: 4\\n"
-            f"    Sample Specification: {profile.parec_format} {profile.channels}ch {profile.rate}Hz\\n"
-            "    Properties:\\n"
-            f'        application.process.id = "{pid}"\\n'
+            "Source Output #7\n"
+            "    Source: 4\n"
+            f"    Sample Specification: {profile.parec_format} {profile.channels}ch {profile.rate}Hz\n"
+            "    Properties:\n"
+            f'        application.process.id = "{pid}"\n'
         )
 
     def test_preflight_selects_profile_after_exact_server_stream_registration(self):
