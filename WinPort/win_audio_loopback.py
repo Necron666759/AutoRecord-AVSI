@@ -239,15 +239,22 @@ def build_attempts(channels: int = 2, target_rate: int = 96000) -> list[Attempt]
     mid_f32 = CaptureFormat(48000, channels, 32, True)
     lo_s16 = CaptureFormat(44100, channels, 16, False)   # формат из сэмпла Microsoft
     buf = 200 * 10_000
+    # WASAPI shared-mode event-driven streams require both
+    # hnsBufferDuration and hnsPeriodicity to be zero. A non-zero duration
+    # can be accepted by some drivers but leaves the event callback without
+    # usable packet notifications: Start() succeeds while GetNextPacketSize()
+    # stays at zero for the entire recording. This is especially dangerous
+    # for process-loopback, where it looks like a successful but empty capture.
+    # Polling mode is different: it does not use EVENTCALLBACK and therefore
+    # keeps an explicit 200 ms buffer duration.
     return [
-        Attempt(hi_f32, True, True, buf),
         Attempt(hi_f32, True, True, 0),
-        Attempt(hi_f32, True, False, buf),
+        Attempt(hi_f32, True, False, 0),
+        Attempt(mid_f32, True, True, 0),
+        Attempt(hi_s24, True, True, 0),
+        Attempt(lo_s16, True, False, 0),
         Attempt(hi_f32, False, True, buf),
-        Attempt(hi_s24, True, True, buf),
-        Attempt(mid_f32, True, True, buf),
         Attempt(mid_f32, False, True, buf),
-        Attempt(lo_s16, True, False, buf),
         Attempt(lo_s16, False, False, buf),
     ]
 
