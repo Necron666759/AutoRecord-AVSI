@@ -4,6 +4,7 @@ import io
 import json
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -69,14 +70,14 @@ class VideoFirstFrameProgressTests(unittest.TestCase):
         module.detect_session_type = lambda _override=None: "wayland"
         module.wayland_recorder_available = lambda: True
         module.video_codec_args = lambda _container_id: []
-        module.subprocess.Popen = lambda _cmd: SimpleNamespace(pid=123)
         output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            proc = module.start_video_capture(
-                "ffmpeg", "mkv",
-                {"capture_x": 0, "capture_y": 0, "capture_width": 640, "capture_height": 360},
-                30, Path("diagnostic-video.mkv"), "wayland",
-            )
+        with patch.object(module.subprocess, "Popen", return_value=SimpleNamespace(pid=123)):
+            with contextlib.redirect_stdout(output):
+                proc = module.start_video_capture(
+                    "ffmpeg", "mkv",
+                    {"capture_x": 0, "capture_y": 0, "capture_width": 640, "capture_height": 360},
+                    30, Path("diagnostic-video.mkv"), "wayland",
+                )
         self.assertEqual(proc.pid, 123)
         records = [line for line in output.getvalue().splitlines()
                    if line.startswith("[AVSI_CAPTURE_TIMING] ")]
