@@ -2580,7 +2580,7 @@ def record_and_save_track(
     capture_profile=None,
 ) -> Path:
     """Ждёт начала воспроизведения одного трека, записывает его в
-    96kHz/24bit WAV, затем при необходимости кодирует в выбранный
+    WAV в фактически выбранном формате захвата, затем при необходимости кодирует в выбранный
     пользователем контейнер (args.container: mp3/aac/ogg/flac или None —
     см. format_options.py и encode_helpers.py), и сохраняет итоговый
     файл. Возвращает путь к сохранённому файлу.
@@ -2808,7 +2808,7 @@ def main() -> int:
                           "ffmpeg нет кодека, нужного для выбранного --container")
     ap.add_argument("--container", default=None, choices=["mp3", "aac", "ogg", "flac"],
                      help="В какой контейнер кодировать после записи (используется блочным "
-                          "GUI). Если не задано — итоговый файл остаётся WAV 96kHz/24bit "
+                          "GUI). Если не задано — итоговый файл остаётся WAV в формате захвата "
                           "без перекодирования (пункт 3 требований).")
     ap.add_argument("--list-audio-devices", action="store_true",
                      help="Показать список звуковых устройств (sink'ов) и default sink, "
