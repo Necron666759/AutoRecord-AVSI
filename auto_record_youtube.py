@@ -106,6 +106,7 @@ from encode_helpers import (
     encode_final_audio,
     output_suffix_for_container,
     resolve_video_mux_audio_args,
+    select_capture_profile,
 )
 from screen_capture import start_video_capture
 from pipewire_diagnostics import collect_pipewire_snapshot
@@ -1147,13 +1148,13 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
                 take = block_bytes if len(pending) >= block_bytes else len(pending)
                 pcm = bytes(pending[:take])
                 del pending[:take]
-                if len(pcm) % _AUDIO_FRAME_SIZE:
+                if len(pcm) % frame_size:
                     raise RuntimeError(
                         "PCM byte count is not frame-aligned: {}".format(len(pcm))
                     )
                 block_completed_ns = time.monotonic_ns()
                 block_started_ns = pending_started_ns or read_started_ns
-                frames = len(pcm) // _AUDIO_FRAME_SIZE
+                frames = len(pcm) // frame_size
                 nonzero_bytes = len(pcm) - pcm.count(0)
                 zero_block = nonzero_bytes == 0
                 if zero_block:
@@ -1238,11 +1239,11 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
         except (BrokenPipeError, OSError):
             pass
         finished_ns = time.monotonic_ns()
-        audio_ns = round(total_frames * 1_000_000_000 / _AUDIO_SAMPLE_RATE)
+        audio_ns = round(total_frames * 1_000_000_000 / sample_rate)
         summary.update({
             "blocks": blocks, "total_bytes": total_bytes, "total_frames": total_frames,
-            "sample_rate": _AUDIO_SAMPLE_RATE, "channels": _AUDIO_CHANNELS,
-            "sample_width_bytes": _AUDIO_SAMPLE_WIDTH, "frame_size_bytes": _AUDIO_FRAME_SIZE,
+            "sample_rate": sample_rate, "channels": channels,
+            "sample_width_bytes": sample_width, "frame_size_bytes": frame_size,
             "captured_audio_duration_ns": audio_ns, "relay_wall_duration_ns": finished_ns-started_ns,
             "wall_minus_audio_duration_ns": finished_ns-started_ns-audio_ns,
             "zero_pcm_blocks": zero_blocks, "nonzero_pcm_blocks": nonzero_blocks,
@@ -1283,6 +1284,7 @@ def record_and_save_video(
     ffmpeg_bin: str,
     dest_dir: Path,
     monitor_source: str,
+    capture_profile,
     stop_event: threading.Event | None = None,
 ) -> Path:
     print("Автообнаружение видео (ждите начала воспроизведения)...")
@@ -1352,9 +1354,9 @@ def record_and_save_video(
             current_time=info.get("currentTime"), duration=info.get("duration"),
             ready_state=info.get("readyState"), paused=info.get("paused"),
             browser_perf_ms=info.get("browserPerfNowMs"), monitor_source=monitor_source,
-            audio_format="s24le", sample_rate=_AUDIO_SAMPLE_RATE, channels=_AUDIO_CHANNELS,
+            audio_format=capture_profile.parec_format, sample_rate=capture_profile.rate, channels=capture_profile.channels,
         )
-        parec_command = parec_raw_capture_args(monitor_source)
+        parec_command = parec_raw_capture_args(monitor_source, capture_profile)
         parec_spawned_ns = time.monotonic_ns()
         parec_proc = subprocess.Popen(parec_command, stdout=subprocess.PIPE)
         _audio_timing_event("parec_spawned", pid=parec_proc.pid,
@@ -1376,7 +1378,7 @@ def record_and_save_video(
             )
             pulse_state_thread.start()
         ffmpeg_audio_proc = subprocess.Popen(
-            ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav), stdin=subprocess.PIPE,
+            ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav, capture_profile), stdin=subprocess.PIPE,
         )
         _audio_timing_event("ffmpeg_spawned", pid=ffmpeg_audio_proc.pid,
             elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
@@ -1390,7 +1392,7 @@ def record_and_save_video(
             readiness_thread.start()
         audio_relay_thread = threading.Thread(
             target=_relay_parec_to_ffmpeg,
-            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors, _AUDIO_RELAY_BLOCK_BYTES, parec_first_data_event),
+            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors, capture_profile.rate * _AUDIO_RELAY_BLOCK_MS // 1000 * capture_profile.frame_size, parec_first_data_event, capture_profile),
             name="avsi-youtube-audio-relay", daemon=True,
         )
         audio_relay_thread.start()
@@ -1540,7 +1542,7 @@ def record_and_save_video(
             player_media_elapsed_seconds=player_media_elapsed,
             pcm_audio_duration_seconds=pcm_elapsed,
             pcm_minus_player_elapsed_seconds=pcm_elapsed-player_media_elapsed,
-            pcm_minus_player_elapsed_frames=round((pcm_elapsed-player_media_elapsed)*_AUDIO_SAMPLE_RATE),
+            pcm_minus_player_elapsed_frames=round((pcm_elapsed-player_media_elapsed)*capture_profile.rate),
             first_pcm_after_relay_start_ns=first_pcm_elapsed,
             relay_summary=audio_relay_summary,
         )
@@ -1593,11 +1595,11 @@ def record_and_save_video(
         raise RuntimeError("Видеофайл записи пуст или не создан.")
 
     audio_container_id = getattr(args, "audio_container", None)
-    audio_mux_args, audio_note = resolve_video_mux_audio_args(ffmpeg_bin, container_id, audio_container_id)
+    audio_mux_args, audio_note = resolve_video_mux_audio_args(ffmpeg_bin, container_id, audio_container_id, capture_profile)
     if audio_note:
         print(f"WARNING: {audio_note}", file=sys.stderr)
 
-    audio_desc = audio_container_id or ("WAV 96kHz/24bit" if not audio_note else "fallback (см. предупреждение выше)")
+    audio_desc = audio_container_id or (f"WAV {capture_profile.rate}Hz/{capture_profile.bit_depth}bit" if not audio_note else "fallback (см. предупреждение выше)")
     print(f"Кодирую звук ({audio_desc}) и сшиваю с видео в {container_id} ({final_out.name})...")
     # H.264 (все видео-контейнеры, кроме webm, который использует VP9)
     # записан video-only захватом в length-prefixed (avcC) форме, как её
@@ -1807,6 +1809,7 @@ def main() -> int:
         session.quit()
         raise
     print(f"Захват звука изолирован: {monitor_source}")
+    capture_profile = select_capture_profile(monitor_source)
     _audio_timing_event(
         "pulse_audio_isolation_ready", firefox_pid=session.firefox_pid,
         monitor_source=monitor_source,
@@ -1824,7 +1827,7 @@ def main() -> int:
         while True:
             try:
                 final_out = record_and_save_video(
-                    session, args, ffmpeg_bin, dest_dir, monitor_source, stop_event,
+                    session, args, ffmpeg_bin, dest_dir, monitor_source, capture_profile, stop_event,
                 )
                 saved.append(final_out)
                 if stop_event.is_set():
