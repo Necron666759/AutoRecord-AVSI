@@ -25,12 +25,11 @@ geckodriver по HTTP (протокол WebDriver Classic) — из pip-зави
     Требует Windows 10 версии 2004+ или Windows 11.
   - Поиск/закрытие процессов: вместо /proc используется win_process.py
     (ctypes + Toolhelp32Snapshot).
-  - Поиск профиля/бинарника Firefox упрощён: программа больше НЕ требует
-    заранее открытого основного Firefox и не закрывает его — профиль
-    берётся из profiles.ini (%APPDATA%\\Mozilla\\Firefox\\profiles.ini),
-    бинарник — из реестра/стандартных путей установки/PATH. Firefox
-    всегда запускается своим отдельным процессом с копией профиля,
-    поэтому открытый основной Firefox не мешает и не трогается.
+  - Профиль берётся из profiles.ini (%APPDATA%\\Mozilla\\Firefox\\profiles.ini),
+    бинарник — из реестра/стандартных путей установки/PATH. Если обнаружен
+    единственный основной firefox.exe с выбранным бинарником, его профиль
+    сначала копируется, а затем исходный браузер аккуратно закрывается;
+    собственная сессия запускается с временной копией профиля.
 
 ⚠️ Модули win_process.py и win_audio_loopback.py написаны по документации
 WinAPI/WASAPI, но не были протестированы на реальной Windows-машине (см.
@@ -76,7 +75,7 @@ import winreg
 import zipfile
 from pathlib import Path
 
-from i18n import install_console_translation
+from i18n import install_console_translation, tr
 
 install_console_translation()
 
@@ -538,6 +537,46 @@ def clear_firefox_cache() -> None:
     shutil.rmtree(FIREFOX_PROFILE_CACHE_DIR, ignore_errors=True)
     FIREFOX_BINARY_CACHE_FILE.unlink(missing_ok=True)
 
+def _find_single_existing_firefox_root_pid(firefox_binary: str) -> int | None:
+    """Return the sole top-level Firefox PID matching the selected executable."""
+    try:
+        processes = win_process.find_processes_by_name("firefox.exe")
+        firefox_pids = {item.pid for item in processes}
+        roots = [
+            item for item in processes
+            if item.ppid not in firefox_pids
+            and win_process.is_pid_alive(item.pid)
+            and (exe := win_process.get_process_exe_path(item.pid)) is not None
+            and os.path.normcase(os.path.abspath(exe))
+            == os.path.normcase(os.path.abspath(firefox_binary))
+        ]
+    except Exception as exc:
+        print(tr(os.environ.get("AVSI_LANGUAGE", "ru"), "source_firefox_detect_error", exc=exc), file=sys.stderr)
+        return None
+    return roots[0].pid if len(roots) == 1 else None
+
+
+def _close_existing_firefox_after_copy(pid: int) -> None:
+    """Gracefully close the source Firefox only after its profile was copied."""
+    if not win_process.is_pid_alive(pid):
+        return
+    print(tr(os.environ.get("AVSI_LANGUAGE", "ru"), "source_firefox_closing", pid=pid))
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T"],
+            capture_output=True, text=True, timeout=10.0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and win_process.is_pid_alive(pid):
+        time.sleep(0.2)
+    if win_process.is_pid_alive(pid):
+        print(tr(os.environ.get("AVSI_LANGUAGE", "ru"), "source_firefox_force_close"), file=sys.stderr)
+        win_process.kill_process_tree(pid)
+    else:
+        print(tr(os.environ.get("AVSI_LANGUAGE", "ru"), "source_firefox_closed"))
+
 
 def resolve_firefox_launch_plan(
     explicit_profile: str | None,
@@ -546,10 +585,10 @@ def resolve_firefox_launch_plan(
 ) -> tuple[str, str, bool]:
     """Возвращает (profile_path, firefox_binary, use_profile_copy).
 
-    В отличие от Linux-версии, здесь не нужно ждать/закрывать уже
-    запущенный основной Firefox — профиль берётся из profiles.ini,
-    бинарник — из find_firefox_binary(). Если явно заданы
-    --profile/--firefox-binary, кэш не используется."""
+    Профиль берётся из profiles.ini, бинарник — из find_firefox_binary().
+    GeckoSession после успешного копирования профиля закрывает единственный
+    однозначно определённый основной Firefox с тем же бинарником. Если явно
+    заданы --profile/--firefox-binary, кэш не используется."""
     if not explicit_profile and not explicit_binary and use_cache:
         cached_binary = load_cached_firefox_binary()
         cached_profile = get_cached_firefox_profile()
@@ -1031,9 +1070,14 @@ class GeckoSession:
         try:
             run_profile = profile_path
             if use_profile_copy:
-                print("Копирую профиль во временную папку (чтобы не закрывать основной Firefox)...")
+                print(tr(os.environ.get("AVSI_LANGUAGE", "ru"), "source_firefox_profile_copy"))
+                source_firefox_pid = _find_single_existing_firefox_root_pid(firefox_binary)
                 run_profile = make_profile_copy(profile_path)
                 self._profile_copy_dir = Path(run_profile).parent
+                # Как и в Linux-порту, исходный браузер закрывается только
+                # после успешного копирования профиля.
+                if source_firefox_pid is not None:
+                    _close_existing_firefox_after_copy(source_firefox_pid)
             self.run_profile = run_profile
 
             self._firefox_app_data_tmp, driver_env = _create_isolated_firefox_app_data()
@@ -1639,10 +1683,18 @@ def list_audio_devices() -> int:
     return run_audio_diagnostics()
 
 
-def setup_control_channel(control_stdin: bool) -> None:
+def setup_control_channel(
+    control_stdin: bool,
+    on_stop: "Callable[[str], None] | None" = None,
+) -> None:
     """Подготовка к работе под управлением GUI (общая для Suno- и YouTube-воркера):
     предупреждение, если stdout недоступен и журнал идёт в файл, и — при флаге
-    --control-stdin — запуск слушателя команды STOP в stdin (см. win_stdio.py)."""
+    --control-stdin — запуск слушателя команды STOP в stdin (см. win_stdio.py).
+
+    on_stop вызывается до KeyboardInterrupt; YouTube использует его, чтобы
+    пометить остановку даже если ошибка финализации записи прервёт обычный
+    возврат из record_and_save_video().
+    """
     if _STDIO_LOG_FILE is not None:
         print(f"WARNING: стандартный вывод недоступен, лог дублируется в файл: {_STDIO_LOG_FILE}")
     if control_stdin:
@@ -1651,6 +1703,8 @@ def setup_control_channel(control_stdin: bool) -> None:
                 print("\nПолучена команда остановки от интерфейса.")
             else:
                 print("\nКанал управления закрыт (интерфейс завершился) — останавливаюсь.")
+            if on_stop is not None:
+                on_stop(reason)
             win_stdio.interrupt_main_thread(reason)
 
         if win_stdio.start_stdin_stop_listener(_on_stop_command) is None:

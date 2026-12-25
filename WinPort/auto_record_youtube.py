@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -92,6 +93,7 @@ from auto_record_suno import (
     _ffmpeg_has_encoder,
     ensure_ffmpeg_with_mp3,
 )
+from i18n import tr
 from format_options import (
     RAW_CAPTURE_RATE,
     RAW_CAPTURE_BIT_DEPTH,
@@ -984,7 +986,8 @@ def main() -> int:
 
     cleanup_autorecord_firefox_profiles(_autorecord_pid_is_alive)
 
-    setup_control_channel(args.control_stdin)
+    stop_event = threading.Event()
+    setup_control_channel(args.control_stdin, on_stop=lambda _reason: stop_event.set())
 
     container = get_container(args.container)
     is_video = container is not None and container.kind == "video"
@@ -1070,7 +1073,6 @@ def main() -> int:
             return cap
 
     saved: list[Path] = []
-    stop_event = threading.Event()
     capture_failures = 0        # подряд идущие сбои ЗАПУСКА захвата
     MAX_CAPTURE_FAILURES = 3
     fatal_capture_error = False
@@ -1168,6 +1170,19 @@ def main() -> int:
                 time.sleep(3)
                 continue
             except Exception as exc:
+                # STOP мог прийти во время записи. Если финализация захвата
+                # после прерывания завершилась ошибкой, не возвращаемся к ожиданию
+                # следующего видео — закрываем браузер в общем finally.
+                if stop_event.is_set():
+                    print(
+                        tr(
+                            os.environ.get("AVSI_LANGUAGE", "ru"),
+                            "youtube_stop_finalize_error",
+                            exc=exc,
+                        ),
+                        file=sys.stderr,
+                    )
+                    break
                 if isinstance(exc, BrowserGoneError) or not session.is_alive():
                     session_broken = str(exc) or "Firefox закрылся"
                     continue

@@ -82,8 +82,14 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "script_not_found": "Не найден {name} рядом с recorder_gui.py ({path}).",
         "audio_check_error": "Ошибка проверки звуковых устройств: {exc}\n",
         "audio_check_timeout": "\n[проверка звука не уложилась в {sec} с и была прервана]\n",
+        "source_firefox_detect_error": "WARNING: не удалось определить исходный Firefox ({exc}).\\n",
+        "source_firefox_closing": "Аккуратно закрываю исходный Firefox (pid {pid}) после копирования профиля...\\n",
+        "source_firefox_profile_copy": "Копирую профиль во временную папку...\\n",
+        "source_firefox_force_close": "Исходный Firefox не закрылся штатно; завершаю оставшееся дерево процессов.\\n",
+        "source_firefox_closed": "Исходный Firefox закрыт.\\n",
         "worker_no_output": "\n[процесс не вывел ни одной строки — если это неожиданно, "
                              "посмотрите файл журнала: {path}]\n",
+        "youtube_stop_finalize_error": "\nОстановка запрошена пользователем; прекращаю сессию после ошибки завершения записи: {exc}\n",
     },
     "en": {
         "app_title": APP_TITLE,
@@ -144,8 +150,14 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "script_not_found": "{name} not found next to recorder_gui.py ({path}).",
         "audio_check_error": "Audio device check failed: {exc}\n",
         "audio_check_timeout": "\n[the audio check did not finish within {sec} s and was aborted]\n",
+        "source_firefox_detect_error": "WARNING: could not identify the source Firefox ({exc}).\\n",
+        "source_firefox_closing": "Gracefully closing source Firefox (pid {pid}) after profile copy...\\n",
+        "source_firefox_profile_copy": "Copying profile to a temporary directory...\\n",
+        "source_firefox_force_close": "Source Firefox did not exit gracefully; terminating the remaining process tree.\\n",
+        "source_firefox_closed": "Source Firefox closed.\\n",
         "worker_no_output": "\n[the process printed nothing - if that is unexpected, "
                              "see the log file: {path}]\n",
+        "youtube_stop_finalize_error": "\nStop requested; ending the session after a recording finalization error: {exc}\n",
     },
 }
 
