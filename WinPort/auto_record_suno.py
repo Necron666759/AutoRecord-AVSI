@@ -75,7 +75,7 @@ import winreg
 import zipfile
 from pathlib import Path
 
-from i18n import install_console_translation
+from i18n import install_console_translation, tr
 
 install_console_translation()
 
@@ -551,7 +551,7 @@ def _find_single_existing_firefox_root_pid(firefox_binary: str) -> int | None:
             == os.path.normcase(os.path.abspath(firefox_binary))
         ]
     except Exception as exc:
-        print(f"WARNING: не удалось определить исходный Firefox ({exc}).", file=sys.stderr)
+        print(tr(os.environ.get("AVSI_LANGUAGE", "ru"), "source_firefox_detect_error", exc=exc), file=sys.stderr)
         return None
     return roots[0].pid if len(roots) == 1 else None
 
@@ -560,7 +560,7 @@ def _close_existing_firefox_after_copy(pid: int) -> None:
     """Gracefully close the source Firefox only after its profile was copied."""
     if not win_process.is_pid_alive(pid):
         return
-    print(f"Аккуратно закрываю исходный Firefox (pid {pid}) после копирования профиля...")
+    print(tr(os.environ.get("AVSI_LANGUAGE", "ru"), "source_firefox_closing", pid=pid))
     try:
         subprocess.run(
             ["taskkill", "/PID", str(pid), "/T"],
@@ -572,10 +572,10 @@ def _close_existing_firefox_after_copy(pid: int) -> None:
     while time.monotonic() < deadline and win_process.is_pid_alive(pid):
         time.sleep(0.2)
     if win_process.is_pid_alive(pid):
-        print("Исходный Firefox не закрылся штатно; завершаю оставшееся дерево процессов.", file=sys.stderr)
+        print(tr(os.environ.get("AVSI_LANGUAGE", "ru"), "source_firefox_force_close"), file=sys.stderr)
         win_process.kill_process_tree(pid)
     else:
-        print("Исходный Firefox закрыт.")
+        print(tr(os.environ.get("AVSI_LANGUAGE", "ru"), "source_firefox_closed"))
 
 
 def resolve_firefox_launch_plan(
