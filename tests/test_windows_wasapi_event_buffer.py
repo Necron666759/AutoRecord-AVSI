@@ -37,7 +37,7 @@ class AdaptiveEventWaitTests(unittest.TestCase):
         waiter(0.1)
         self.assertTrue(waiter.polling)
         self.assertEqual(len(fallbacks), 1)
-        self.assertIn("1.5с", fallbacks[0])
+        self.assertIn("1.5s", fallbacks[0])
         self.assertEqual(sleeps, [0.005])
 
         waiter(0.1)
