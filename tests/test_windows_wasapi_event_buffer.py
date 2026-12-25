@@ -84,10 +84,14 @@ class WasapiEventBufferTests(unittest.TestCase):
         expected = [
             (96000, 32, True, True, True),
             (96000, 32, True, False, True),
-            (48000, 32, True, True, True),
+            (96000, 32, False, True, True),
             (96000, 24, True, True, False),
+            (48000, 32, True, True, True),
+            (48000, 32, False, True, True),
             (44100, 16, True, True, False),
             (44100, 16, True, False, False),
+            (44100, 16, False, True, False),
+            (44100, 16, False, False, False),
         ]
         actual = [
             (a.fmt.rate, a.fmt.bits, a.event_driven, a.autoconvert, a.fmt.is_float)
@@ -108,9 +112,7 @@ class WasapiEventBufferTests(unittest.TestCase):
             [(a.fmt.rate, a.fmt.bits, a.autoconvert) for a in polling],
             [
                 (96000, 32, True),
-                (96000, 32, False),
                 (48000, 32, True),
-                (96000, 24, True),
                 (44100, 16, True),
                 (44100, 16, False),
             ],
