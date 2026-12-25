@@ -11,6 +11,73 @@ if WIN_PORT not in sys.path:
 import win_audio_loopback as wal
 
 
+class AdaptiveEventWaitTests(unittest.TestCase):
+    def test_event_wait_switches_to_polling_after_packet_starvation(self):
+        now = [0.0]
+        waits = []
+        sleeps = []
+        fallbacks = []
+        waiter = wal.AdaptiveEventWait(
+            object(),
+            wait_for_event=lambda handle, timeout_ms: waits.append(timeout_ms) or wal.WAIT_TIMEOUT,
+            get_last_error=lambda: 5,
+            on_fallback=fallbacks.append,
+            clock=lambda: now[0],
+            sleep=sleeps.append,
+            starvation_timeout=1.5,
+            poll_interval=0.005,
+        )
+
+        waiter(0.1)
+        self.assertEqual(len(waits), 1)
+        self.assertFalse(waiter.polling)
+        self.assertEqual(fallbacks, [])
+
+        now[0] = 1.6
+        waiter(0.1)
+        self.assertTrue(waiter.polling)
+        self.assertEqual(len(fallbacks), 1)
+        self.assertIn("1.5с", fallbacks[0])
+        self.assertEqual(sleeps, [0.005])
+
+        waiter(0.1)
+        self.assertEqual(len(waits), 1)
+        self.assertEqual(sleeps, [0.005, 0.005])
+
+    def test_packet_resets_starvation_deadline(self):
+        now = [0.0]
+        fallbacks = []
+        waiter = wal.AdaptiveEventWait(
+            object(),
+            wait_for_event=lambda handle, timeout_ms: wal.WAIT_TIMEOUT,
+            get_last_error=lambda: 5,
+            on_fallback=fallbacks.append,
+            clock=lambda: now[0],
+            sleep=lambda _seconds: None,
+            starvation_timeout=1.5,
+        )
+        now[0] = 1.0
+        waiter.note_packet()
+        now[0] = 2.0
+        waiter(0.1)
+        self.assertFalse(waiter.polling)
+        self.assertEqual(fallbacks, [])
+
+    def test_failed_event_wait_switches_to_polling(self):
+        fallbacks = []
+        waiter = wal.AdaptiveEventWait(
+            object(),
+            wait_for_event=lambda handle, timeout_ms: wal.WAIT_FAILED,
+            get_last_error=lambda: 6,
+            on_fallback=fallbacks.append,
+            clock=lambda: 0.0,
+            sleep=lambda _seconds: None,
+        )
+        waiter(0.1)
+        self.assertTrue(waiter.polling)
+        self.assertIn("0x00000006", fallbacks[0])
+
+
 class WasapiEventBufferTests(unittest.TestCase):
     def test_event_driven_shared_streams_use_zero_buffer_duration(self):
         attempts = wal.build_attempts()
