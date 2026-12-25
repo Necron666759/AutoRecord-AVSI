@@ -45,7 +45,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "profile_empty_name": "Введите имя профиля.",
 
         "containers_group": "Во что конвертировать после записи "
-                             "(ничего не выбрано = WAV в формате захвата)",
+                             "(ничего не выбрано = WAV 96 kHz по умолчанию)",
         "group_audio": "Аудио",
         "group_video": "Видео",
         "container_default": "(не выбрано) -> WAV 96 kHz",
@@ -107,7 +107,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "profile_empty_name": "Enter a profile name.",
 
         "containers_group": "Convert to after recording "
-                             "(nothing selected = WAV in the selected capture format by default)",
+                             "(nothing selected = WAV 96 kHz by default)",
         "group_audio": "Audio",
         "group_video": "Video",
         "container_default": "(not selected) -> WAV 96 kHz",
