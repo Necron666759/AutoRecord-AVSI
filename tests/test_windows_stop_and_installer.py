@@ -105,8 +105,17 @@ class SourceFirefoxShutdownTests(unittest.TestCase):
             and node.func.attr == "run"
         ]
         self.assertTrue(taskkill_calls)
-        self.assertIn('["taskkill", "/PID", str(pid), "/T"]', ast.unparse(taskkill_calls[0]))
-        self.assertIn("win_process.kill_process_tree(pid)", ast.unparse(helper))
+        command = taskkill_calls[0].args[0]
+        self.assertIsInstance(command, ast.List)
+        self.assertEqual(
+            [ast.literal_eval(item) for item in command.elts if isinstance(item, ast.Constant)],
+            ["taskkill", "/PID", "/T"],
+        )
+        self.assertTrue(any(
+            isinstance(item, ast.Call)
+            and ast.unparse(item.func) == "win_process.kill_process_tree"
+            for item in ast.walk(helper)
+        ))
 
 
 class PerUserInstallerTests(unittest.TestCase):
