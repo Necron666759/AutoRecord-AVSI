@@ -84,6 +84,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "audio_check_timeout": "\n[проверка звука не уложилась в {sec} с и была прервана]\n",
         "worker_no_output": "\n[процесс не вывел ни одной строки — если это неожиданно, "
                              "посмотрите файл журнала: {path}]\n",
+        "youtube_stop_finalize_error": "\nОстановка запрошена пользователем; прекращаю сессию после ошибки завершения записи: {exc}\n",
     },
     "en": {
         "app_title": APP_TITLE,
@@ -146,6 +147,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "audio_check_timeout": "\n[the audio check did not finish within {sec} s and was aborted]\n",
         "worker_no_output": "\n[the process printed nothing - if that is unexpected, "
                              "see the log file: {path}]\n",
+        "youtube_stop_finalize_error": "\nStop requested; ending the session after a recording finalization error: {exc}\n",
     },
 }
 
