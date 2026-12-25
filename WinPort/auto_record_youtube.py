@@ -811,6 +811,15 @@ def record_and_save_video(
             "Захват звука не содержит ни одного PCM-кадра; пустой MP3/видеофайл "
             "не будет создан и не будет засчитан как сохранённая запись."
         )
+    if capture is not None and getattr(capture, "packet_count", 0) == 0:
+        # pump_packets may insert timing silence while WASAPI itself delivers
+        # no packets. Such padding must never turn a failed capture into a
+        # seemingly valid silent recording.
+        raw_wav.unlink(missing_ok=True)
+        raise RuntimeError(
+            "WASAPI не выдал ни одного аудиопакета; синтетическая тишина "
+            "для сохранения тайминга не считается успешным захватом."
+        )
     audio_duration = _wav_audio_duration(raw_wav)
     print(
         f"Получено аудио: {audio_frames} PCM-кадров, "
