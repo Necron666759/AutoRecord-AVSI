@@ -372,7 +372,7 @@ if [ "$SKIP_MSI" -eq 0 ]; then
            Version="${APP_VERSION}"
            Manufacturer="${APP_PUBLISHER}"
            UpgradeCode="${PRODUCT_UPGRADE_CODE}">
-    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
 
     <!-- При установке новой версии поверх старой (тот же UpgradeCode) —
          сначала тихо снести предыдущую, а не завершиться ошибкой
@@ -382,7 +382,7 @@ if [ "$SKIP_MSI" -eq 0 ]; then
     <Media Id="1" Cabinet="app.cab" EmbedCab="yes" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
-      <Directory Id="ProgramFilesFolder">
+      <Directory Id="AppDataFolder">
         <Directory Id="INSTALLFOLDER" Name="${APP_NAME}">
           <Component Id="MainExecutable" Guid="*">
             <File Id="AppEXE" Source="${DIST_DIR}/${APP_NAME}-portable.exe"
@@ -451,9 +451,9 @@ if [ "$SKIP_EXE_INSTALLER" -eq 0 ]; then
 
 Name "${APP_DISPLAY_NAME}"
 OutFile "${DIST_DIR}/${APP_NAME}-Setup.exe"
-InstallDir "\$PROGRAMFILES64\\${APP_NAME}"
-InstallDirRegKey HKLM "Software\\${NSIS_UNINSTALL_KEY}" "InstallDir"
-RequestExecutionLevel admin
+InstallDir "\$APPDATA\\${APP_NAME}"
+InstallDirRegKey HKCU "Software\\${NSIS_UNINSTALL_KEY}" "InstallDir"
+RequestExecutionLevel user
 Unicode true
 
 VIProductVersion "${APP_VERSION}.0"
@@ -489,18 +489,18 @@ Section "Install"
 
     WriteUninstaller "\$INSTDIR\\Uninstall.exe"
 
-    WriteRegStr HKLM "Software\\${NSIS_UNINSTALL_KEY}" "InstallDir" "\$INSTDIR"
+    WriteRegStr HKCU "Software\\${NSIS_UNINSTALL_KEY}" "InstallDir" "\$INSTDIR"
 
     ; Штатная запись в "Установка и удаление программ" / "Приложения и
     ; возможности" — без неё деинсталлятор существует, но пользователь
     ; не увидит программу в этом списке вовсе.
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "DisplayName" "${APP_DISPLAY_NAME}"
+    WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "DisplayName" "${APP_DISPLAY_NAME}"
     WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "UninstallString" '"\$INSTDIR\\Uninstall.exe"'
     WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "QuietUninstallString" '"\$INSTDIR\\Uninstall.exe" /S'
     WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "InstallLocation" "\$INSTDIR"
     WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
     WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "Publisher" "${APP_PUBLISHER}"
-    WriteRegDWORD HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "NoModify" 1
+    WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "NoModify" 1
     WriteRegDWORD HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "NoRepair" 1
 SectionEnd
 
@@ -513,8 +513,8 @@ Section "Uninstall"
     Delete "\$SMPROGRAMS\\${APP_NAME}\\Удалить ${APP_NAME}.lnk"
     RMDir "\$SMPROGRAMS\\${APP_NAME}"
 
-    DeleteRegKey HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}"
-    DeleteRegKey HKLM "Software\\${NSIS_UNINSTALL_KEY}"
+    DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}"
+    DeleteRegKey HKCU "Software\\${NSIS_UNINSTALL_KEY}"
 SectionEnd
 EOF
 
