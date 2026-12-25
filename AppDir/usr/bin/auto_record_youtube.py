@@ -853,7 +853,7 @@ def record_and_save_video(
 
     parec_proc = ffmpeg_audio_proc = ffmpeg_video_proc = None
     try:
-        # --- аудио: сырой захват в 96kHz/24bit, без гейтинга пауз (см. шапку) ---
+        # --- аудио: сырой захват в выбранном профиле, без гейтинга пауз (см. шапку) ---
         parec_proc = subprocess.Popen(parec_raw_capture_args(monitor_source, capture_profile), stdout=subprocess.PIPE)
         ffmpeg_audio_proc = subprocess.Popen(ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav, capture_profile), stdin=parec_proc.stdout)
         parec_proc.stdout.close()  # чтобы SIGPIPE корректно доходил при завершении ffmpeg
@@ -1114,7 +1114,7 @@ def main() -> int:
         "--container", default=None,
         choices=["mp4", "mkv", "webm", "avi", "mov", "flv", "3gp", "mp3", "aac", "ogg", "flac"],
         help="Видео- или audio-контейнер (audio-контейнер = записать только звук, без видео). "
-             "Если не задано — поведение как в Suno: WAV 96kHz/24bit без видео.",
+             "Если не задано — поведение как в Suno: WAV в фактическом формате захвата без видео.",
     )
     ap.add_argument(
         "--audio-container", default=None, choices=["mp3", "aac", "ogg", "flac"],
@@ -1123,7 +1123,7 @@ def main() -> int:
              "avi/mov/flv/3gp) — не все видео-контейнеры поддерживают все audio-"
              "контейнеры (см. format_options.VIDEO_AUDIO_COMPAT), несовместимая пара "
              "будет отклонена с понятным сообщением. Если не задано — звук в видео "
-             "остаётся WAV 96kHz/24bit там, где контейнер это физически поддерживает "
+             "остаётся PCM WAV в формате захвата там, где контейнер это физически поддерживает "
              "(mp4/mkv/avi/mov); для webm/flv/3gp, чья спецификация в принципе не "
              "допускает сырой WAV/PCM, используется лучший практически доступный "
              "вариант (см. предупреждение в выводе).",
