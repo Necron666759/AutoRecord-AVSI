@@ -5,9 +5,9 @@ encode_helpers.py
 Общие для suno- и youtube-бэкендов функции кодирования, не завязанные
 на конкретный сервис:
   - определение лучшего доступного AAC-энкодера в данном ffmpeg
-  - кодирование сырого WAV (96kHz/24bit) в выбранный пользователем
+  - кодирование сырого WAV в формате захвата в выбранный пользователем
     audio-контейнер (или "оставить как есть", если контейнер не выбран)
-  - запуск сырой записи через parec в 96kHz/24bit
+  - запуск сырой записи через parec в согласованном профиле
 
 Ничего не знает про Suno/YouTube/Firefox — только про ffmpeg/parec.
 """
@@ -101,14 +101,14 @@ def resolve_video_mux_audio_args(
 ) -> tuple[list[str], str | None]:
     """Аргументы ffmpeg для звуковой дорожки при сшивании видео+звука в
     один файл video_container_id, и опциональная пояснительная заметка
-    (не None, только когда пришлось отступить от WAV 96kHz/24bit по
+    (не None, только когда пришлось отступить от WAV в формате захвата по
     причинам, продиктованным самим форматом контейнера — см.
     format_options.video_default_audio_reason).
 
     - audio_container_id задан явно (mp3/aac/ogg/flac) -> используется он,
       если совместим с video_container_id (format_options.VIDEO_AUDIO_COMPAT);
       иначе ValueError с понятным списком совместимых вариантов.
-    - audio_container_id не задан -> WAV 96kHz/24bit там, где контейнер
+    - audio_container_id не задан -> WAV в формате захвата там, где контейнер
       это физически поддерживает, иначе — задокументированный fallback.
     """
     if audio_container_id:
@@ -119,7 +119,7 @@ def resolve_video_mux_audio_args(
                 f"Audio-контейнер '{audio_container_id}' несовместим с "
                 f"видео-контейнером '{video_container_id}'. Совместимые "
                 f"варианты для {video_container_id}: {readable} (или не "
-                f"выбирать ничего -> WAV 96kHz/24bit, если контейнер это "
+                f"выбирать ничего -> WAV в формате захвата, если контейнер это "
                 f"поддерживает)."
             )
         container = get_container(audio_container_id)
@@ -221,12 +221,12 @@ def encode_final_audio(
     container_id: str | None,
     extra_filter_args: list[str] | None = None,
 ) -> Path:
-    """Кодирует сырой 96kHz/24bit WAV в выбранный пользователем контейнер.
+    """Кодирует сырой WAV в выбранный пользователем контейнер.
 
     Поведение по умолчанию (пункт 3 требований): если container_id не
     задан (пользователь не выбрал ни один блок в меню) — НИКАКОГО
     перекодирования не делаем, итоговый файл это и есть raw_wav
-    (96kHz/24bit), просто переименованный/скопированный в final_out.
+    (с исходными параметрами), просто переименованный/скопированный в final_out.
     """
     container = get_container(container_id)
     extra_filter_args = extra_filter_args or []
