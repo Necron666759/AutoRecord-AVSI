@@ -65,6 +65,7 @@ import re
 import shutil
 import signal
 import subprocess
+import struct
 import sys
 import threading
 import time
@@ -1265,23 +1266,69 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
         _audio_timing_event("audio_relay_summary", **summary)
 
 
-def _wav_audio_frame_count(path):
-    """Return decoded PCM frame count; a WAV header alone is not audio."""
+
+def _wav_audio_metadata(path):
+    """Return frames/rate/channel metadata for PCM and IEEE-float WAV files."""
     try:
         with wave.open(str(path), "rb") as wav_file:
-            return wav_file.getnframes()
+            return (
+                wav_file.getnframes(), wav_file.getframerate(),
+                wav_file.getnchannels(), wav_file.getsampwidth(), 1,
+            )
     except (OSError, EOFError, wave.Error):
-        return 0
+        pass
+
+    # Python's wave module rejects IEEE-float WAV (format tag 3) on
+    # supported Python versions. Parse the RIFF chunks so float32 capture
+    # remains a valid, measurable recording instead of being mistaken for
+    # an empty WAV.
+    try:
+        with Path(path).open("rb") as wav_file:
+            header = wav_file.read(12)
+            if len(header) != 12 or header[:4] not in (b"RIFF", b"RF64") or header[8:] != b"WAVE":
+                return None
+            fmt = None
+            data_size = None
+            while True:
+                chunk_header = wav_file.read(8)
+                if len(chunk_header) != 8:
+                    break
+                chunk_id, chunk_size = struct.unpack("<4sI", chunk_header)
+                chunk_data = wav_file.read(chunk_size)
+                if len(chunk_data) != chunk_size:
+                    return None
+                if chunk_id == b"fmt ":
+                    fmt = chunk_data
+                elif chunk_id == b"data":
+                    data_size = chunk_size
+                if chunk_size & 1:
+                    wav_file.seek(1, 1)
+                if fmt is not None and data_size is not None:
+                    break
+            if fmt is None or len(fmt) < 16 or data_size is None:
+                return None
+            format_tag, channels, rate, _byte_rate, block_align, bits = struct.unpack_from("<HHIIHH", fmt)
+            if format_tag == 0xFFFE and len(fmt) >= 40:
+                format_tag = struct.unpack_from("<H", fmt, 24)[0]
+            if format_tag not in (1, 3) or block_align <= 0 or rate <= 0:
+                return None
+            return data_size // block_align, rate, channels, bits // 8, format_tag
+    except (OSError, EOFError, struct.error):
+        return None
+
+
+def _wav_audio_frame_count(path):
+    """Return decoded PCM/float frame count; a WAV header alone is not audio."""
+    metadata = _wav_audio_metadata(path)
+    return metadata[0] if metadata else 0
 
 
 def _wav_audio_duration(path):
     """Return actual WAV duration using the sample rate stored in its header."""
-    try:
-        with wave.open(str(path), "rb") as wav_file:
-            rate = wav_file.getframerate()
-            return wav_file.getnframes() / rate if rate > 0 else 0.0
-    except (OSError, EOFError, wave.Error, ZeroDivisionError):
+    metadata = _wav_audio_metadata(path)
+    if not metadata or metadata[1] <= 0:
         return 0.0
+    return metadata[0] / metadata[1]
 
 
 def record_and_save_video(
