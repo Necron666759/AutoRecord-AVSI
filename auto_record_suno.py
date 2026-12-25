@@ -89,6 +89,7 @@ install_console_translation()
 
 from format_options import (
     RAW_CAPTURE_RATE, RAW_CAPTURE_BIT_DEPTH, RAW_CAPTURE_WAV_CODEC, RAW_CAPTURE_FRAME_SIZE,
+    RAW_CAPTURE_CANDIDATES,
 )
 from encode_helpers import (
     parec_raw_capture_args,
@@ -2587,6 +2588,7 @@ def record_and_save_track(
     Может выбрасывать исключения (в т.ч. связанные с потерей интернета) —
     вызывающий код в main() решает, как на это реагировать, не завершая
     работу всего скрипта."""
+    capture_profile = capture_profile or RAW_CAPTURE_CANDIDATES[0]
     print(f"Автообнаружение трека и выставление playbackRate={args.rate}...")
     info = prime_and_wait_for_playback(session, args.rate)
     playback_confirmed_ns = time.monotonic_ns()
