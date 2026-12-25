@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from format_options import (
@@ -166,43 +167,112 @@ def ffmpeg_raw_wav_args(
     ]
 
 
+
+def _pulse_source_index(monitor_source: str) -> int:
+    result = subprocess.run(
+        ["pactl", "list", "short", "sources"],
+        capture_output=True, text=True, check=True, timeout=3,
+    )
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[1] == monitor_source:
+            try:
+                return int(fields[0])
+            except ValueError:
+                break
+    raise RuntimeError(
+        f"PulseAudio/PipeWire monitor source was not found: {monitor_source}"
+    )
+
+
+def _parec_stream_matches(
+    parec_pid: int,
+    source_index: int,
+    capture_profile: CaptureProfile,
+) -> bool:
+    result = subprocess.run(
+        ["pactl", "list", "source-outputs"],
+        capture_output=True, text=True, check=True, timeout=3,
+    )
+    for block in re.split(r"(?=Source Output #\\d+)", result.stdout):
+        pid_match = re.search(
+            r'application\\.process\\.id\\s*=\\s*"?([0-9]+)"?', block,
+        )
+        source_match = re.search(r"^\\s*Source:\\s*(\\d+)", block, re.MULTILINE)
+        spec_match = re.search(
+            r"^\\s*Sample Specification:\\s*(\\S+)\\s+(\\d+)ch\\s+(\\d+)Hz",
+            block, re.MULTILINE,
+        )
+        if not pid_match or int(pid_match.group(1)) != parec_pid:
+            continue
+        if not source_match or int(source_match.group(1)) != source_index:
+            continue
+        if not spec_match:
+            continue
+        return (
+            spec_match.group(1) == capture_profile.parec_format
+            and int(spec_match.group(2)) == capture_profile.channels
+            and int(spec_match.group(3)) == capture_profile.rate
+        )
+    return False
+
+
 def select_capture_profile(
     monitor_source: str,
     timeout: float = 0.75,
 ) -> CaptureProfile:
-    """Preflight candidate formats before playback; accept only real PCM output.
+    """Preflight candidates before playback by verifying the server-side stream.
 
-    Each candidate is opened briefly against the isolated monitor source.
-    This avoids discovering an unsupported format after the player has
-    already started, which would otherwise lose the beginning of a track.
+    An idle PulseAudio monitor may produce no PCM bytes even while its source
+    and sink are RUNNING. Therefore the preflight checks that parec remains
+    alive and PulseAudio registers its source-output on the requested monitor
+    with the exact requested sample format, rate and channel count. It does
+    not mistake an idle all-zero/no-data monitor for an unsupported format.
     """
+    source_index = _pulse_source_index(monitor_source)
     failures: list[str] = []
     for profile in RAW_CAPTURE_CANDIDATES:
         proc = None
         try:
             proc = subprocess.Popen(
                 parec_raw_capture_args(monitor_source, profile),
-                stdout=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
-            try:
-                stdout, stderr = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
-                stdout, stderr = proc.communicate(timeout=2)
-            if stdout and len(stdout) >= profile.frame_size:
+            deadline = time.monotonic() + timeout
+            attached = False
+            last_error = None
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                try:
+                    if _parec_stream_matches(proc.pid, source_index, profile):
+                        attached = True
+                        break
+                except (OSError, subprocess.SubprocessError) as exc:
+                    last_error = exc
+                time.sleep(0.05)
+            if attached:
                 return profile
-            detail = (stderr or b"").decode("utf-8", "replace").strip()
-            failures.append(
-                f"{profile.rate}/{profile.label}: "
-                f"{detail or 'parec не выдал PCM-данные'}"
-            )
+            if proc.poll() is not None:
+                _stdout, stderr = proc.communicate(timeout=2)
+                detail = (stderr or b"").decode("utf-8", "replace").strip()
+            else:
+                detail = f"parec did not attach within {timeout:.2f}s"
+            if last_error:
+                detail = f"{detail}; pactl: {last_error}"
+            failures.append(f"{profile.rate}/{profile.label}: {detail or 'unsupported format'}")
         except (OSError, subprocess.SubprocessError) as exc:
             failures.append(f"{profile.rate}/{profile.label}: {exc}")
         finally:
-            if proc is not None and proc.poll() is None:
-                proc.kill()
-                proc.wait()
+            if proc is not None:
+                if proc.poll() is None:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2)
     raise RuntimeError(
         "Не удалось согласовать ни один формат захвата PulseAudio/PipeWire. "
         "Проверены варианты: " + "; ".join(failures)
