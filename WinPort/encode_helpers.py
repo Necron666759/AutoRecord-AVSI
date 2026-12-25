@@ -97,8 +97,8 @@ def resolve_video_mux_audio_args(
     - audio_container_id задан явно (mp3/aac/ogg/flac) -> используется он,
       если совместим с video_container_id (format_options.VIDEO_AUDIO_COMPAT);
       иначе ValueError с понятным списком совместимых вариантов.
-    - audio_container_id не задан -> WAV в фактическом формате захвата там, где контейнер
-      это физически поддерживает, иначе — задокументированный fallback.
+    - audio_container_id не задан -> PCM24 на фактической частоте захвата для
+      PCM-совместимых видеоконтейнеров, иначе — задокументированный fallback.
     """
     if audio_container_id:
         compat = compatible_audio_choices(video_container_id)
