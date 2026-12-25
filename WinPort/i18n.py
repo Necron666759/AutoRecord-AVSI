@@ -49,17 +49,17 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "profile_empty_name": "Введите имя профиля.",
 
         "containers_group": "Во что конвертировать после записи "
-                             "(ничего не выбрано = WAV 96kHz/24bit по умолчанию)",
+                             "(ничего не выбрано = WAV 96 kHz по умолчанию)",
         "group_audio": "Аудио",
         "group_video": "Видео",
-        "container_default": "(не выбрано) -> WAV 96kHz/24bit",
+        "container_default": "(не выбрано) -> WAV 96 kHz",
 
         "url_label": "URL (необязательно):",
         "dest_label": "Папка сохранения:",
         "choose_btn": "Выбрать...",
         "capture_fallback_label": "Аварийный режим: писать весь звук системы (без изоляции по Firefox)",
         "video_audio_label": "Звук внутри видео:",
-        "audio_container_default": "(не выбрано) -> WAV 96kHz/24bit, где контейнер это поддерживает",
+        "audio_container_default": "(не выбрано) -> WAV 96 kHz, где контейнер это поддерживает",
 
         "start_btn": "▶ Запустить запись",
         "stop_btn": "■ Остановить",
@@ -116,17 +116,17 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "profile_empty_name": "Enter a profile name.",
 
         "containers_group": "Convert to after recording "
-                             "(nothing selected = WAV 96kHz/24bit by default)",
+                             "(nothing selected = WAV 96 kHz by default)",
         "group_audio": "Audio",
         "group_video": "Video",
-        "container_default": "(not selected) -> WAV 96kHz/24bit",
+        "container_default": "(not selected) -> WAV 96 kHz",
 
         "url_label": "URL (optional):",
         "dest_label": "Save folder:",
         "choose_btn": "Browse...",
         "capture_fallback_label": "Fallback mode: record all system audio (no Firefox isolation)",
         "video_audio_label": "Audio inside video:",
-        "audio_container_default": "(not selected) -> WAV 96kHz/24bit where the container supports it",
+        "audio_container_default": "(not selected) -> WAV 96 kHz where the container supports it",
 
         "start_btn": "▶ Start recording",
         "stop_btn": "■ Stop",
@@ -507,7 +507,7 @@ _CONSOLE_EN_EXTRA_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("Audio-контейнер", "Audio container"),
     ("несовместим с видео-контейнером", "is incompatible with video container"),
     ("Совместимые варианты для", "Compatible options for"),
-    ("(или не выбирать ничего -> WAV 96kHz/24bit, если контейнер это поддерживает).", "(or select nothing -> WAV 96kHz/24bit, if supported by the container)."),
+    ("(или не выбирать ничего -> WAV 96 kHz, если контейнер это поддерживает).", "(or select nothing -> WAV 96 kHz, if supported by the container)."),
     ("Контейнер", "Container"),
     ("не является аудио-контейнером", "is not an audio container"),
     ("WASAPI-захват доступен только на Windows.", "WASAPI capture is available on Windows only."),
