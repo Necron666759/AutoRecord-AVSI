@@ -391,6 +391,7 @@ class RecorderGUI(tk.Tk):
                 self._append_log(self._t("profile_loaded_log", name=last_name))
                 return
         self._apply_initial_geometry()
+        self._append_log(self._t("default_profile_loaded_log"))
 
     def _apply_initial_geometry(self) -> None:
         """Подбирает компактный стартовый размер окна для самого первого
@@ -429,6 +430,17 @@ class RecorderGUI(tk.Tk):
 
         self.geometry(f"{int(target_w)}x{int(target_h)}")
         self.minsize(700, min(640, available_h))
+
+        # On a fresh setup, give the format grid enough height to show its
+        # two-column layout without forcing the user to resize the splitter.
+        self.after(120, self._set_initial_paned_sash)
+
+    def _set_initial_paned_sash(self) -> None:
+        if not self.paned.winfo_exists():
+            return
+        height = self.paned.winfo_height()
+        if height > 1:
+            self.paned.sashpos(0, int(height * 0.42))
 
     def _delete_selected_profile(self) -> None:
         name = self.profile_box.get()
