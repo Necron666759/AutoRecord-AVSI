@@ -255,20 +255,18 @@ def build_attempts(channels: int = 2, target_rate: int = 96000) -> list[Attempt]
     # Polling mode is different: it does not use EVENTCALLBACK and therefore
     # keeps an explicit 200 ms buffer duration.
     return [
-        # Preserve the original AVSI quality/format priority: high-rate float32
-        # first, then its no-autoconvert variant, 48 kHz float32, and 96 kHz PCM24.
-        # PCM16 remains a last-resort compatibility format, not the target.
+        # Keep the original AVSI priority: 96 kHz float32 event capture,
+        # then 96 kHz float32 polling, then 96 kHz PCM24 and 48 kHz float32.
+        # Event-driven shared streams must use a zero buffer duration.
         Attempt(hi_f32, True, True, 0),
         Attempt(hi_f32, True, False, 0),
-        Attempt(mid_f32, True, True, 0),
+        Attempt(hi_f32, False, True, buf),
         Attempt(hi_s24, True, True, 0),
+        Attempt(mid_f32, True, True, 0),
+        Attempt(mid_f32, False, True, buf),
+        # 44.1 kHz PCM16 is retained only as a last-resort compatibility format.
         Attempt(lo_s16, True, True, 0, False),
         Attempt(lo_s16, True, False, 0),
-        # Polling fallbacks retain the same relative format priorities.
-        Attempt(hi_f32, False, True, buf),
-        Attempt(hi_f32, False, False, buf),
-        Attempt(mid_f32, False, True, buf),
-        Attempt(hi_s24, False, True, buf),
         Attempt(lo_s16, False, True, buf, False),
         Attempt(lo_s16, False, False, buf),
     ]
