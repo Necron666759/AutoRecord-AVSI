@@ -25,6 +25,8 @@ from format_options import (
     RAW_CAPTURE_RATE,
     RAW_CAPTURE_WAV_CODEC,
     RAW_CAPTURE_CHANNELS,
+    RAW_CAPTURE_CANDIDATES,
+    CaptureProfile,
     ContainerOption,
     get_container,
     compatible_audio_choices,
@@ -95,6 +97,7 @@ def resolve_video_mux_audio_args(
     ffmpeg_bin: str,
     video_container_id: str,
     audio_container_id: str | None,
+    capture_profile: CaptureProfile | None = None,
 ) -> tuple[list[str], str | None]:
     """Аргументы ffmpeg для звуковой дорожки при сшивании видео+звука в
     один файл video_container_id, и опциональная пояснительная заметка
@@ -122,7 +125,7 @@ def resolve_video_mux_audio_args(
         container = get_container(audio_container_id)
         return _resolve_aac_placeholder(ffmpeg_bin, list(container.audio_args_fn())), None
 
-    args = video_default_audio_args(video_container_id)
+    args = video_default_audio_args(video_container_id, capture_profile)
     note = video_default_audio_reason(video_container_id)
     return _resolve_aac_placeholder(ffmpeg_bin, args), note
 
@@ -130,31 +133,85 @@ def resolve_video_mux_audio_args(
 PAREC_CAPTURE_LATENCY_MS = 50
 
 
-def parec_raw_capture_args(monitor_source: str) -> list[str]:
-    """Аргументы parec для сырого захвата в 96kHz/24bit с ограниченной
-    целевой задержкой, чтобы PulseAudio/PipeWire не выбирал многосекундный
-    буфер по умолчанию."""
+
+def parec_raw_capture_args(
+    monitor_source: str,
+    capture_profile: CaptureProfile | None = None,
+) -> list[str]:
+    """Build parec arguments for the selected, preflighted PCM profile."""
+    profile = capture_profile or RAW_CAPTURE_CANDIDATES[0]
     return [
         "parec",
         f"--device={monitor_source}",
-        f"--format={RAW_CAPTURE_PAREC_FORMAT}",
-        f"--rate={RAW_CAPTURE_RATE}",
-        f"--channels={RAW_CAPTURE_CHANNELS}",
+        f"--format={profile.parec_format}",
+        f"--rate={profile.rate}",
+        f"--channels={profile.channels}",
         f"--latency-msec={PAREC_CAPTURE_LATENCY_MS}",
     ]
 
 
-def ffmpeg_raw_wav_args(ffmpeg_bin: str, raw_wav_path: Path) -> list[str]:
-    """Аргументы ffmpeg, принимающего сырой PCM-поток из parec (см.
-    parec_raw_capture_args) на stdin и пишущего его как WAV 96kHz/24bit
-    без какого-либо перекодирования (lossless passthrough в PCM)."""
+def ffmpeg_raw_wav_args(
+    ffmpeg_bin: str,
+    raw_wav_path: Path,
+    capture_profile: CaptureProfile | None = None,
+) -> list[str]:
+    """Build matching FFmpeg raw-PCM input and native-format WAV output."""
+    profile = capture_profile or RAW_CAPTURE_CANDIDATES[0]
     return [
         ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y",
-        "-f", RAW_CAPTURE_FFMPEG_PCM_FMT, "-ar", str(RAW_CAPTURE_RATE), "-ac", "2",
-        "-i", "-",
-        "-c:a", RAW_CAPTURE_WAV_CODEC,
+        "-f", profile.ffmpeg_pcm_format, "-ar", str(profile.rate),
+        "-ac", str(profile.channels), "-i", "-",
+        "-c:a", profile.wav_codec,
         str(raw_wav_path),
     ]
+
+
+def select_capture_profile(
+    monitor_source: str,
+    timeout: float = 0.35,
+) -> CaptureProfile:
+    """Preflight candidate formats before playback; accept only real PCM output.
+
+    Each candidate is opened briefly against the isolated monitor source.
+    This avoids discovering an unsupported format after the player has
+    already started, which would otherwise lose the beginning of a track.
+    """
+    failures: list[str] = []
+    for profile in RAW_CAPTURE_CANDIDATES:
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                parec_raw_capture_args(monitor_source, profile),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                stdout, stderr = proc.communicate(timeout=2)
+            if stdout and len(stdout) >= profile.frame_size:
+                print(
+                    f"Формат захвата выбран: {profile.rate} Hz, "
+                    f"{profile.label}, {profile.channels} ch "
+                    f"({profile.frame_size} bytes/frame)."
+                )
+                return profile
+            detail = (stderr or b"").decode("utf-8", "replace").strip()
+            failures.append(
+                f"{profile.rate}/{profile.label}: "
+                f"{detail or 'parec не выдал PCM-данные'}"
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            failures.append(f"{profile.rate}/{profile.label}: {exc}")
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    raise RuntimeError(
+        "Не удалось согласовать ни один формат захвата PulseAudio/PipeWire. "
+        "Проверены варианты: " + "; ".join(failures)
+    )
 
 
 def encode_final_audio(
