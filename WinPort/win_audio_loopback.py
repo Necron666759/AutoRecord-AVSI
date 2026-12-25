@@ -647,6 +647,9 @@ class _BaseCapture:
         self.description = ""
         self.attempt_log: list[str] = []
         self.audible_frames = 0     # кадры с реальным (не нулевым) звуком
+        self.first_packet_monotonic_ns: int | None = None
+        self.first_audible_monotonic_ns: int | None = None
+        self._pump_started_monotonic_ns: int | None = None
         self.total_frames = 0       # кадры из WASAPI-пакетов (включая silent-пакеты)
         self.packet_count = 0
         self.event_wakeups = 0
@@ -822,11 +825,31 @@ class _BaseCapture:
             self.packet_count += 1
             return chunk
 
+        self._pump_started_monotonic_ns = time.monotonic_ns()
+
         def on_packet(chunk: bytes) -> None:
+            observed_ns = time.monotonic_ns()
             frames = len(chunk) // bpf
             self.total_frames += frames
+            if self.first_packet_monotonic_ns is None:
+                self.first_packet_monotonic_ns = observed_ns
+                print("[AVSI_CAPTURE_TIMING] " + __import__("json").dumps({
+                    "event": "wasapi_first_packet",
+                    "monotonic_ns": observed_ns,
+                    "elapsed_since_pump_start_ns": observed_ns - self._pump_started_monotonic_ns,
+                    "frames": frames,
+                    "silent": chunk.count(0) == len(chunk),
+                }, separators=(",", ":")), flush=True)
             if chunk.count(0) != len(chunk):
                 self.audible_frames += frames
+                if self.first_audible_monotonic_ns is None:
+                    self.first_audible_monotonic_ns = observed_ns
+                    print("[AVSI_CAPTURE_TIMING] " + __import__("json").dumps({
+                        "event": "wasapi_first_nonzero_packet",
+                        "monotonic_ns": observed_ns,
+                        "elapsed_since_pump_start_ns": observed_ns - self._pump_started_monotonic_ns,
+                        "frames": frames,
+                    }, separators=(",", ":")), flush=True)
 
         pump_packets(next_packet, waiter, self._stream.write, self._stop,
                      attempt.fmt.rate, bpf, on_packet=on_packet)

@@ -34,11 +34,49 @@ from __future__ import annotations
 
 import ctypes
 import os
+import json
+import threading
+import time
 import subprocess
 import sys
 from pathlib import Path
 
 from format_options import video_codec_args
+
+
+def _watch_ffmpeg_first_frame(proc: subprocess.Popen, backend: str) -> None:
+    """Log the first encoded frame using FFmpeg's machine-readable progress pipe."""
+    stream = proc.stdout
+    if stream is None:
+        return
+    try:
+        for raw_line in stream:
+            line = raw_line.decode("utf-8", errors="replace").strip() if isinstance(raw_line, bytes) else raw_line.strip()
+            if not line.startswith("frame="):
+                continue
+            try:
+                frame_number = int(line.partition("=")[2].strip())
+            except ValueError:
+                continue
+            if frame_number >= 1:
+                now_ns = time.monotonic_ns()
+                print("[AVSI_CAPTURE_TIMING] " + json.dumps({
+                    "event": "video_first_encoded_frame",
+                    "monotonic_ns": now_ns,
+                    "backend": backend,
+                    "frame": frame_number,
+                }, separators=(",", ":")), flush=True)
+                return
+    except (OSError, ValueError):
+        return
+
+
+def _start_progress_reader(proc: subprocess.Popen, backend: str) -> subprocess.Popen:
+    threading.Thread(
+        target=_watch_ffmpeg_first_frame, args=(proc, backend),
+        name="avsi-video-first-frame", daemon=True,
+    ).start()
+    return proc
 
 # GetSystemMetrics: границы ВИРТУАЛЬНОГО экрана (все мониторы вместе)
 _SM_XVIRTUALSCREEN, _SM_YVIRTUALSCREEN, _SM_CXVIRTUALSCREEN, _SM_CYVIRTUALSCREEN = 76, 77, 78, 79
@@ -105,6 +143,7 @@ def build_gdigrab_command(ffmpeg_bin: str, container_id: str, geom: dict, fps: i
         "-video_size", f"{geom['capture_width']}x{geom['capture_height']}",
         "-i", "desktop",
         *video_codec_args(container_id),
+        "-stats_period", "0.05", "-progress", "pipe:1",
         str(out_path),
     ]
 
@@ -126,7 +165,8 @@ def start_video_capture(
           f"{geom['capture_width']}x{geom['capture_height']} @ {geom['capture_x']},{geom['capture_y']})...")
     # stdin=PIPE — для команды 'q' (см. stop_video_capture). stdout/stderr наследуются:
     # предупреждения ffmpeg попадают в лог GUI.
-    return subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=1, env=env)
+    return _start_progress_reader(proc, "gdigrab")
 
 
 def request_video_stop(proc: "subprocess.Popen | None") -> None:

@@ -1,0 +1,84 @@
+name: Diagnostic builds
+
+on:
+  push:
+    branches:
+      - 'diagnostics/**'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to build (branch, tag, or commit)"
+        required: true
+        default: "diagnostics/capture-sync-timing"
+
+permissions:
+  contents: read
+
+jobs:
+  linux-appimage:
+    name: Linux x86_64 diagnostic AppImage
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out diagnostic source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Install AppImage build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2 squashfs-tools file
+
+      - name: Build diagnostic AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          chmod +x build-appimage.sh AppDir/AppRun
+          ./build-appimage.sh --skip-deps
+          mkdir -p diagnostic-dist
+          cp Recorder-x86_64.AppImage diagnostic-dist/AVSI-diagnostics-linux-x86_64.AppImage
+          sha256sum diagnostic-dist/AVSI-diagnostics-linux-x86_64.AppImage > diagnostic-dist/SHA256SUMS-linux.txt
+
+      - name: Upload Linux diagnostic build
+        uses: actions/upload-artifact@v6
+        with:
+          name: AVSI-diagnostics-linux-x86_64
+          path: diagnostic-dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Windows x86_64 diagnostic packages
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out diagnostic source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Install Wine and installer tools
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y wine wine64 wine32:i386 winbind nsis
+
+      - name: Build Windows diagnostic packages
+        env:
+          WINEDEBUG: "-all"
+          WINEDLLOVERRIDES: "mscoree,mshtml="
+        run: |
+          chmod +x WinPort/build-windows.sh
+          WinPort/build-windows.sh --skip-deps --no-msi
+          mkdir -p diagnostic-dist
+          cp WinPort/dist-windows/AutoRecord-portable.exe diagnostic-dist/AVSI-diagnostics-x86_64-Portable.exe
+          cp WinPort/dist-windows/AutoRecord-Setup.exe diagnostic-dist/AVSI-diagnostics-x86_64-Setup.exe
+          sha256sum diagnostic-dist/*.exe > diagnostic-dist/SHA256SUMS-windows.txt
+
+      - name: Upload Windows diagnostic builds
+        uses: actions/upload-artifact@v6
+        with:
+          name: AVSI-diagnostics-windows-x86_64
+          path: diagnostic-dist/*
+          if-no-files-found: error
+          retention-days: 14
