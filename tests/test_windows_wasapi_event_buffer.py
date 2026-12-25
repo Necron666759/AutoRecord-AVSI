@@ -112,6 +112,22 @@ class WasapiEventBufferTests(unittest.TestCase):
         self.assertTrue(any(a.fmt.rate == 48000 and a.fmt.bits == 24 for a in attempts))
         self.assertTrue(any(a.fmt.rate == 44100 and a.fmt.bits == 24 for a in attempts))
 
+    def test_expanded_matrix_is_exactly_36_format_mode_combinations(self):
+        attempts = wal.build_attempts()
+        expected = {
+            (rate, bits, is_float, event_driven, autoconvert)
+            for rate in (96000, 48000, 44100)
+            for bits, is_float in ((32, True), (24, False), (16, False))
+            for event_driven in (True, False)
+            for autoconvert in (True, False)
+        }
+        actual = {
+            (a.fmt.rate, a.fmt.bits, a.fmt.is_float, a.event_driven, a.autoconvert)
+            for a in attempts
+        }
+        self.assertEqual(len(attempts), 36)
+        self.assertEqual(actual, expected)
+
     def test_expanded_matrix_has_no_duplicate_attempts(self):
         attempts = wal.build_attempts()
         self.assertEqual(len(attempts), len(set(attempts)))
