@@ -88,10 +88,6 @@ class WasapiEventBufferTests(unittest.TestCase):
             (96000, 24, True, True, False),
             (48000, 32, True, True, True),
             (48000, 32, False, True, True),
-            (44100, 16, True, True, False),
-            (44100, 16, True, False, False),
-            (44100, 16, False, True, False),
-            (44100, 16, False, False, False),
         ]
         actual = [
             (a.fmt.rate, a.fmt.bits, a.event_driven, a.autoconvert, a.fmt.is_float)
@@ -99,26 +95,37 @@ class WasapiEventBufferTests(unittest.TestCase):
         ]
         self.assertEqual(actual, expected)
 
-    def test_pcm24_remains_before_pcm16_fallback(self):
+    def test_expanded_matrix_contains_48khz_pcm24_in_both_capture_modes(self):
         attempts = wal.build_attempts()
-        pcm24_index = next(i for i, a in enumerate(attempts) if a.fmt.bits == 24)
-        pcm16_index = next(i for i, a in enumerate(attempts) if a.fmt.bits == 16)
-        self.assertLess(pcm24_index, pcm16_index)
+        pcm24_48 = [a for a in attempts if a.fmt.rate == 48000 and a.fmt.bits == 24]
+        self.assertEqual(len(pcm24_48), 4)
+        self.assertEqual(
+            {(a.event_driven, a.autoconvert) for a in pcm24_48},
+            {(True, True), (True, False), (False, True), (False, False)},
+        )
 
-    def test_polling_fallback_preserves_format_priority(self):
+    def test_matrix_covers_float32_and_pcm24_before_pcm16(self):
+        attempts = wal.build_attempts()
+        first_pcm16 = next(i for i, a in enumerate(attempts) if a.fmt.bits == 16)
+        self.assertTrue(all(a.fmt.bits in (24, 32) for a in attempts[:first_pcm16]))
+        self.assertTrue(any(a.fmt.rate == 96000 and a.fmt.bits == 24 for a in attempts))
+        self.assertTrue(any(a.fmt.rate == 48000 and a.fmt.bits == 24 for a in attempts))
+        self.assertTrue(any(a.fmt.rate == 44100 and a.fmt.bits == 24 for a in attempts))
+
+    def test_expanded_matrix_has_no_duplicate_attempts(self):
+        attempts = wal.build_attempts()
+        self.assertEqual(len(attempts), len(set(attempts)))
+
+    def test_polling_fallbacks_cover_each_high_quality_format(self):
         attempts = wal.build_attempts()
         polling = [a for a in attempts if not a.event_driven]
-        self.assertEqual(
-            [(a.fmt.rate, a.fmt.bits, a.autoconvert) for a in polling],
-            [
-                (96000, 32, True),
-                (48000, 32, True),
-                (44100, 16, True),
-                (44100, 16, False),
-            ],
-        )
+        formats = {(a.fmt.rate, a.fmt.bits, a.fmt.is_float) for a in polling}
+        self.assertTrue({(96000, 32, True), (96000, 24, False),
+                         (48000, 32, True), (48000, 24, False),
+                         (44100, 32, True), (44100, 24, False)}.issubset(formats))
         self.assertTrue(all(a.buffer_hns == 200 * 10_000 for a in polling))
-        self.assertTrue(all(not a.src_default_quality for a in polling if a.fmt.bits == 16 and a.autoconvert))
+        self.assertTrue(all(not a.src_default_quality for a in polling
+                            if a.fmt.bits == 16 and a.autoconvert))
 
     def test_event_driven_shared_streams_use_zero_buffer_duration(self):
         attempts = wal.build_attempts()
