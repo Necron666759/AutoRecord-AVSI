@@ -116,6 +116,9 @@ _WORKER_ENV = {**os.environ, "PYTHONUNBUFFERED": "1"}
 class RecorderGUI(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
+        # Keep the window hidden until its final startup geometry and layout
+        # have been applied, avoiding a visible intermediate configuration.
+        self.withdraw()
         self.configure(bg=BG)
         self.minsize(760, 640)
 
@@ -147,6 +150,8 @@ class RecorderGUI(tk.Tk):
         self._build_layout()
         self._poll_log_queue()
         self._apply_startup_profile_or_initial_geometry()
+        self.update_idletasks()
+        self.deiconify()
         self.protocol("WM_DELETE_WINDOW", self._on_close_window)
 
     # ------------------------------------------------------------------
@@ -414,9 +419,19 @@ class RecorderGUI(tk.Tk):
         self.geometry(f"{int(target_w)}x{int(target_h)}")
         self.minsize(700, min(640, available_h))
 
-        # On a fresh setup, give the format grid enough height to show its
-        # two-column layout without forcing the user to resize the splitter.
-        self.after(120, self._set_initial_paned_sash)
+        # Finish the initial layout while the window is still withdrawn.
+        # The first visible frame therefore already has its final proportions.
+        self.update_idletasks()
+        self._set_initial_paned_sash()
+        self.update_idletasks()
+        if self._container_resize_job is not None:
+            try:
+                self.after_cancel(self._container_resize_job)
+            except (ValueError, tk.TclError):
+                pass
+            self._container_resize_job = None
+        self._adjust_container_columns()
+        self.update_idletasks()
 
     def _set_initial_paned_sash(self) -> None:
         if not self.paned.winfo_exists():
