@@ -18,11 +18,11 @@ Windows-редакция: содержимое совпадает с Linux-ве�
                                   правила звука внутри видео для video-контейнеров
 
 Требования по качеству (те же, что в Linux-версии):
-  - Исходная (сырая) запись ВСЕГДА идёт как WAV 96 кГц / 24 бит (PCM s24le, стерео).
-  - Если пользователь НЕ выбрал контейнер — итоговый файл остаётся WAV 96 кГц / 24 бит.
+  - Исходная запись сохраняет фактически выбранный формат WASAPI.
+  - Если пользователь НЕ выбрал контейнер — итоговый файл остаётся WAV в формате захвата.
   - Lossy-контейнеры (mp3/aac/ogg) — 320 kbit CBR, 48 кГц (потолок формата).
-  - FLAC — lossless, сохраняет полные 96 кГц / 24 бит.
-  - Для видео: звук внутри видео остаётся WAV 96kHz/24bit там, где контейнер это
+  - FLAC — lossless, сохраняет частоту дискретизации исходного WAV и кодирует звук в PCM24.
+  - Для видео: звук внутри видео кодируется в PCM24 на частоте фактического захвата там, где контейнер это
     физически поддерживает (mp4/mkv/avi/mov); для webm/flv/3gp — лучший
     практически доступный вариант (см. video_default_audio_reason).
 """
@@ -95,10 +95,11 @@ def _ogg_args() -> list[str]:
 
 
 def _flac_args() -> list[str]:
-    # Lossless — сохраняем родные 96kHz/24bit, даунсемплинг не делаем.
+    # Lossless: retain the input sample rate and encode through the 24-bit-capable
+    # integer path without imposing the old fixed 96 kHz target.
     return [
         "-c:a", "flac", "-compression_level", "8",
-        "-sample_fmt", "s32", "-ar", str(RAW_CAPTURE_RATE), "-ac", "2",
+        "-sample_fmt", "s32",
     ]
 
 
@@ -169,14 +170,14 @@ def video_codec_args(container_id: str) -> list[str]:
 #      явно выбрать audio-контейнер (mp3/aac/ogg/flac) отдельно для звука
 #      внутри видео — независимо от выбора видео-контейнера.
 #   2. Если для видео явный audio-контейнер НЕ выбран — звук в готовом
-#      видео должен остаться WAV 96kHz/24bit (как и в "чистом" аудио-
-#      сценарии без выбора контейнера вообще).
+#      видео получает PCM24 на фактической частоте захвата (как lossless-цель
+#      видеомультиплексирования; исходный WAV при этом не изменяется).
 #
 # Правило (2) в точности выполнимо только для тех видео-контейнеров,
 # которые физически способны нести сырой PCM-звук — это проверено
 # эмпирически через сам ffmpeg (пробным мультиплексированием), а не
 # предполагается "на слово":
-#   mp4/mkv/avi/mov -> pcm_s24le 96kHz/24bit принимается ffmpeg-мьюксером
+#   mp4/mkv/avi/mov -> pcm_s24le на частоте фактического захвата принимается ffmpeg-мьюксером
 #                       без единой жалобы.
 #   webm  -> ffmpeg: "Only VP8 or VP9 or AV1 video and Vorbis or Opus
 #            audio ... are supported for WebM" — сырой PCM в принципе
@@ -217,7 +218,7 @@ def _3gp_fallback_audio_args() -> list[str]:
              "-ar", str(LOSSY_TARGET_RATE), "-ac", "2"]
 
 
-# Контейнеры, физически способные нести сырой PCM-звук 96kHz/24bit без
+# Контейнеры, физически способные нести PCM24 на частоте фактического захвата без
 # каких-либо жалоб со стороны ffmpeg-мьюксера (проверено эмпирически).
 VIDEO_PCM_CAPABLE: frozenset[str] = frozenset({"mp4", "mkv", "avi", "mov"})
 
@@ -231,16 +232,16 @@ _VIDEO_AUDIO_FALLBACK_REASON: dict[str, str] = {
     "webm": ("WebM по спецификации допускает для звука только Vorbis или "
              "Opus — сырой WAV/PCM в нём технически невозможен. Записываю "
              f"звук в Opus {LOSSY_TARGET_BITRATE} (лучшее доступное в этом "
-             "контейнере качество) вместо WAV 96kHz/24bit."),
-    "flv": ("FLV не поддерживает ни 96kHz/24bit PCM (raw-PCM в FLV "
+             "контейнере качество) вместо WAV в фактическом формате захвата."),
+    "flv": ("FLV не поддерживает PCM на высоких частотах дискретизации (raw-PCM в FLV "
             "урезан максимум до 44100Hz и не имеет 24-битного режима), "
             "ни Vorbis/FLAC — из практически доступных в FLV кодеков "
             f"лучший это AAC. Записываю звук в AAC {LOSSY_TARGET_BITRATE} "
-            "вместо WAV 96kHz/24bit."),
+            "вместо WAV в фактическом формате захвата."),
     "3gp": ("3GP (мобильный профиль) поддерживает только AMR или AAC для "
             "звука — PCM/Vorbis/FLAC в нём не поддерживаются. Записываю "
             "звук в AAC 128k (лучшее доступное в этом профиле) вместо "
-            "WAV 96kHz/24bit."),
+            "WAV в фактическом формате захвата."),
 }
 
 # Какие из выбираемых пользователем audio-контейнеров (mp3/aac/ogg/flac)
@@ -272,15 +273,19 @@ def compatible_audio_choices(video_container_id: str) -> tuple[str, ...]:
     return VIDEO_AUDIO_COMPAT.get(video_container_id, ())
 
 
-def video_default_audio_args(video_container_id: str) -> list[str]:
-    """Аргументы ffmpeg для звука, когда пользователь НЕ выбрал явный
-    audio-контейнер для видео. См. пояснение над VIDEO_PCM_CAPABLE:
-    WAV 96kHz/24bit без перекодирования там, где контейнер это физически
-    поддерживает; иначе — задокументированный fallback (см.
-    video_default_audio_reason)."""
+def video_default_audio_args(
+    video_container_id: str,
+    sample_rate: int = RAW_CAPTURE_RATE,
+    channels: int = RAW_CAPTURE_CHANNELS,
+) -> list[str]:
+    """Build default video audio args using the actual capture sample rate.
+
+    PCM24 remains the compatible lossless video-mux target where supported;
+    the sample rate is never forced back to the old fixed 96 kHz value.
+    """
     if video_container_id in VIDEO_PCM_CAPABLE:
-        return ["-c:a", RAW_CAPTURE_WAV_CODEC, "-ar", str(RAW_CAPTURE_RATE),
-                 "-ac", str(RAW_CAPTURE_CHANNELS)]
+        return ["-c:a", RAW_CAPTURE_WAV_CODEC, "-ar", str(sample_rate),
+                 "-ac", str(channels)]
     fallback_fn = _VIDEO_AUDIO_FALLBACK_FNS.get(video_container_id)
     if fallback_fn is None:
         raise ValueError(f"Неизвестный видео-контейнер: {video_container_id}")

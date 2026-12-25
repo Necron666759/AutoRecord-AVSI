@@ -18,7 +18,7 @@ flv/3gp) или, если выбран audio-контейнер — запись
 Портировано из Linux-версии без изменения логики. Отличия — только там, где
 этого требует платформа:
   - звук: вместо parec/PulseAudio — WASAPI-захват (win_audio_loopback.py) ->
-    ffmpeg (stdin) -> WAV 96kHz/24bit, как в Windows-версии Suno;
+    ffmpeg (stdin) -> WAV в фактическом формате захвата, как в Windows-версии Suno;
   - видео: вместо x11grab / wf-recorder — ffmpeg gdigrab (screen_capture.py);
     выбора «сервера отображения» (--display-server) на Windows нет;
   - остановка захвата видео — командой 'q' ffmpeg (а не SIGTERM);
@@ -62,6 +62,7 @@ import argparse
 import json
 import os
 import subprocess
+import struct
 import sys
 import threading
 import time
@@ -95,8 +96,6 @@ from auto_record_suno import (
 )
 from i18n import tr
 from format_options import (
-    RAW_CAPTURE_RATE,
-    RAW_CAPTURE_BIT_DEPTH,
     FFMPEG_MUXER_NAME,
     compatible_audio_choices,
     get_container,
@@ -596,23 +595,66 @@ def wait_for_video_end(
 # Запись одного ролика
 # --------------------------------------------------------------------------
 
-def _wav_audio_frame_count(path):
-    """Return decoded PCM frame count; a WAV header alone is not audio."""
+def _wav_audio_metadata(path):
+    """Return frames/rate/channel metadata for PCM and IEEE-float WAV files."""
     try:
         with wave.open(str(path), "rb") as wav_file:
-            return wav_file.getnframes()
+            return (
+                wav_file.getnframes(), wav_file.getframerate(),
+                wav_file.getnchannels(), wav_file.getsampwidth(), 1,
+            )
     except (OSError, EOFError, wave.Error):
-        return 0
+        pass
+
+    # wave.open() rejects IEEE-float WAV on supported Python versions.
+    # Parse RIFF chunks so a valid float32 capture is not mistaken for empty.
+    try:
+        with Path(path).open("rb") as wav_file:
+            header = wav_file.read(12)
+            if len(header) != 12 or header[:4] not in (b"RIFF", b"RF64") or header[8:] != b"WAVE":
+                return None
+            fmt = None
+            data_size = None
+            while True:
+                chunk_header = wav_file.read(8)
+                if len(chunk_header) != 8:
+                    break
+                chunk_id, chunk_size = struct.unpack("<4sI", chunk_header)
+                chunk_data = wav_file.read(chunk_size)
+                if len(chunk_data) != chunk_size:
+                    return None
+                if chunk_id == b"fmt ":
+                    fmt = chunk_data
+                elif chunk_id == b"data":
+                    data_size = chunk_size
+                if chunk_size & 1:
+                    wav_file.seek(1, 1)
+                if fmt is not None and data_size is not None:
+                    break
+            if fmt is None or len(fmt) < 16 or data_size is None:
+                return None
+            format_tag, channels, rate, _byte_rate, block_align, bits = struct.unpack_from("<HHIIHH", fmt)
+            if format_tag == 0xFFFE and len(fmt) >= 40:
+                format_tag = struct.unpack_from("<H", fmt, 24)[0]
+            if format_tag not in (1, 3) or block_align <= 0 or rate <= 0:
+                return None
+            return data_size // block_align, rate, channels, bits // 8, format_tag
+    except (OSError, EOFError, struct.error):
+        return None
+
+
+def _wav_audio_frame_count(path):
+    """Return decoded PCM/float frame count; a WAV header alone is not audio."""
+    metadata = _wav_audio_metadata(path)
+    return metadata[0] if metadata else 0
 
 
 def _wav_audio_duration(path):
     """Return actual WAV duration using the sample rate stored in its header."""
-    try:
-        with wave.open(str(path), "rb") as wav_file:
-            rate = wav_file.getframerate()
-            return wav_file.getnframes() / rate if rate > 0 else 0.0
-    except (OSError, EOFError, wave.Error, ZeroDivisionError):
+    metadata = _wav_audio_metadata(path)
+    if not metadata or metadata[1] <= 0:
         return 0.0
+    return metadata[0] / metadata[1]
 
 
 def record_and_save_video(
@@ -665,11 +707,11 @@ def record_and_save_video(
     relay_stop_event = threading.Event()
     gate = RecordingGate(initially_open=True)   # без гейтинга пауз (см. шапку) — всегда открыт
     try:
-        # --- аудио: WASAPI-захват -> ffmpeg -> сырой WAV 96kHz/24bit, без гейтинга пауз (см. шапку) ---
+        # --- аудио: WASAPI-захват -> ffmpeg -> сырой WAV в фактическом формате захвата, без гейтинга пауз (см. шапку) ---
         capture = capture_factory()
         print(
             f"Запускаю запись звука (WASAPI [{capture.description}] -> ffmpeg -> "
-            f"WAV {RAW_CAPTURE_RATE}Hz/{RAW_CAPTURE_BIT_DEPTH}bit)..."
+            f"WAV {capture.sample_rate}Hz/{capture.channels}ch {capture.sample_fmt})..."
         )
         ffmpeg_audio_proc = subprocess.Popen(
             ffmpeg_raw_wav_args_dynamic(
@@ -811,6 +853,15 @@ def record_and_save_video(
             "Захват звука не содержит ни одного PCM-кадра; пустой MP3/видеофайл "
             "не будет создан и не будет засчитан как сохранённая запись."
         )
+    if capture is not None and getattr(capture, "packet_count", 0) == 0:
+        # pump_packets may insert timing silence while WASAPI itself delivers
+        # no packets. Such padding must never turn a failed capture into a
+        # seemingly valid silent recording.
+        raw_wav.unlink(missing_ok=True)
+        raise RuntimeError(
+            "WASAPI не выдал ни одного аудиопакета; синтетическая тишина "
+            "для сохранения тайминга не считается успешным захватом."
+        )
     audio_duration = _wav_audio_duration(raw_wav)
     print(
         f"Получено аудио: {audio_frames} PCM-кадров, "
@@ -835,11 +886,14 @@ def record_and_save_video(
         raise RuntimeError("Видеофайл записи пуст или не создан.")
 
     audio_container_id = getattr(args, "audio_container", None)
-    audio_mux_args, audio_note = resolve_video_mux_audio_args(ffmpeg_bin, container_id, audio_container_id)
+    audio_mux_args, audio_note = resolve_video_mux_audio_args(
+        ffmpeg_bin, container_id, audio_container_id,
+        capture.sample_rate, capture.channels,
+    )
     if audio_note:
         print(f"WARNING: {audio_note}", file=sys.stderr)
 
-    audio_desc = audio_container_id or ("WAV 96kHz/24bit" if not audio_note else "fallback (см. предупреждение выше)")
+    audio_desc = audio_container_id or (f"PCM24 {capture.sample_rate}Hz (video mux)" if not audio_note else "fallback (см. предупреждение выше)")
     print(f"Кодирую звук ({audio_desc}) и сшиваю с видео в {container_id} ({final_out.name})...")
     # H.264 (все видео-контейнеры, кроме webm, который использует VP9)
     # записан video-only захватом в length-prefixed (avcC) форме, как её
@@ -946,7 +1000,7 @@ def main() -> int:
         "--container", default=None,
         choices=["mp4", "mkv", "webm", "avi", "mov", "flv", "3gp", "mp3", "aac", "ogg", "flac"],
         help="Видео- или audio-контейнер (audio-контейнер = записать только звук, без видео). "
-             "Если не задано — поведение как в Suno: WAV 96kHz/24bit без видео.",
+             "Если не задано — поведение как в Suno: WAV в фактическом формате захвата без видео.",
     )
     ap.add_argument(
         "--audio-container", default=None, choices=["mp3", "aac", "ogg", "flac"],
@@ -955,7 +1009,7 @@ def main() -> int:
              "avi/mov/flv/3gp) — не все видео-контейнеры поддерживают все audio-"
              "контейнеры (см. format_options.VIDEO_AUDIO_COMPAT), несовместимая пара "
              "будет отклонена с понятным сообщением. Если не задано — звук в видео "
-             "остаётся WAV 96kHz/24bit там, где контейнер это физически поддерживает "
+             "остаётся PCM24 на частоте фактического захвата там, где контейнер это физически поддерживает "
              "(mp4/mkv/avi/mov); для webm/flv/3gp, чья спецификация в принципе не "
              "допускает сырой WAV/PCM, используется лучший практически доступный "
              "вариант (см. предупреждение в выводе).",
@@ -1035,9 +1089,9 @@ def main() -> int:
         auto_download=not args.no_auto_ffmpeg,
     )
     print(f"Использую ffmpeg: {ffmpeg_bin}")
-    print(f"Контейнер: {args.container or 'не выбран -> WAV 96kHz/24bit, без видео'}")
+    print(f"Контейнер: {args.container or 'не выбран -> WAV в фактическом формате захвата, без видео'}")
     if is_video:
-        print(f"Аудио внутри видео: {args.audio_container or 'не выбран -> WAV 96kHz/24bit (где это поддерживает контейнер)'}")
+        print(f"Аудио внутри видео: {args.audio_container or 'не выбран -> WAV в фактическом формате захвата (где это поддерживает контейнер)'}")
 
     def launch_session() -> GeckoSession:
         return GeckoSession(
