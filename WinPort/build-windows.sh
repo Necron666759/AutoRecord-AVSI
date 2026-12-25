@@ -435,7 +435,7 @@ fi
 if [ "$SKIP_EXE_INSTALLER" -eq 0 ]; then
     echo "Собираю ${APP_NAME}-Setup.exe (makensis/NSIS)..."
 
-    # unistall.exe регистрируется в HKLM\...\Uninstall — тот же список
+    # unistall.exe регистрируется в HKCU\...\Uninstall — тот же список
     # "Установка и удаление программ"/"Приложения и возможности", где
     # виден и .msi-пакет (см. Часть 5), но под своим собственным ключом
     # (NSIS_UNINSTALL_KEY) — это НЕЗАВИСИМАЯ от MSI запись, автоматической
@@ -495,13 +495,13 @@ Section "Install"
     ; возможности" — без неё деинсталлятор существует, но пользователь
     ; не увидит программу в этом списке вовсе.
     WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "DisplayName" "${APP_DISPLAY_NAME}"
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "UninstallString" '"\$INSTDIR\\Uninstall.exe"'
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "QuietUninstallString" '"\$INSTDIR\\Uninstall.exe" /S'
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "InstallLocation" "\$INSTDIR"
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "Publisher" "${APP_PUBLISHER}"
+    WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "UninstallString" '"\$INSTDIR\\Uninstall.exe"'
+    WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "QuietUninstallString" '"\$INSTDIR\\Uninstall.exe" /S'
+    WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "InstallLocation" "\$INSTDIR"
+    WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
+    WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "Publisher" "${APP_PUBLISHER}"
     WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "NoModify" 1
-    WriteRegDWORD HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "NoRepair" 1
+    WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${NSIS_UNINSTALL_KEY}" "NoRepair" 1
 SectionEnd
 
 Section "Uninstall"
