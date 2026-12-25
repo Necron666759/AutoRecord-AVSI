@@ -22,7 +22,7 @@ class CaptureFormatMatrixTests(unittest.TestCase):
             profiles = [p for p in RAW_CAPTURE_CANDIDATES if p.rate == rate]
             self.assertEqual(
                 {p.parec_format for p in profiles},
-                {"s24le", "float32le", "s24-32le", "s16le"},
+                {"s24le", "float32le", "s32le", "s16le"},
             )
             for profile in profiles:
                 self.assertEqual(profile.frame_size, profile.channels * profile.bytes_per_sample)
