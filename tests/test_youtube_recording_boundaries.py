@@ -69,6 +69,7 @@ def load_helpers(path):
     clock = FakeClock()
     namespace = {
         "time": clock,
+        "Path": Path,
         "sys": sys,
         "GeckoSession": object,
         "_ELEMENT_GEOMETRY_SCRIPT": "metadata-script",
