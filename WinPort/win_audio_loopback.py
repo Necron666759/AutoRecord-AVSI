@@ -255,18 +255,21 @@ def build_attempts(channels: int = 2, target_rate: int = 96000) -> list[Attempt]
     # Polling mode is different: it does not use EVENTCALLBACK and therefore
     # keeps an explicit 200 ms buffer duration.
     return [
-        # Match Microsoft's ApplicationLoopback sample first: stereo 44.1 kHz
-        # PCM16 + AUTOCONVERTPCM, without SRC_DEFAULT_QUALITY.
-        Attempt(lo_s16, True, True, 0, False),
+        # Preserve the original AVSI quality/format priority: high-rate float32
+        # first, then its no-autoconvert variant, 48 kHz float32, and 96 kHz PCM24.
+        # PCM16 remains a last-resort compatibility format, not the target.
         Attempt(hi_f32, True, True, 0),
         Attempt(hi_f32, True, False, 0),
         Attempt(mid_f32, True, True, 0),
         Attempt(hi_s24, True, True, 0),
+        Attempt(lo_s16, True, True, 0, False),
         Attempt(lo_s16, True, False, 0),
-        # Polling fallbacks include the same known-good Microsoft format.
-        Attempt(lo_s16, False, True, buf, False),
+        # Polling fallbacks retain the same relative format priorities.
         Attempt(hi_f32, False, True, buf),
+        Attempt(hi_f32, False, False, buf),
         Attempt(mid_f32, False, True, buf),
+        Attempt(hi_s24, False, True, buf),
+        Attempt(lo_s16, False, True, buf, False),
         Attempt(lo_s16, False, False, buf),
     ]
 
