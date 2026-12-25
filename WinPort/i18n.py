@@ -19,7 +19,7 @@ str.format. Заголовок окна (app_title) — это название 
 from __future__ import annotations
 
 LANGUAGES: dict[str, str] = {"ru": "Русский", "en": "English"}
-DEFAULT_LANGUAGE = "ru"
+DEFAULT_LANGUAGE = "en"
 
 APP_TITLE = "Auto Record - Audio/Video Stream Interceptor"
 
@@ -652,7 +652,8 @@ _CONSOLE_EN_EXTRA_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 
 def console_language() -> str:
     """Return the language selected in the GUI for child-process console output."""
-    return "en" if _os.environ.get("AVSI_LANGUAGE", "").strip().lower() == "en" else "ru"
+    value = _os.environ.get("AVSI_LANGUAGE", "").strip().lower()
+    return value if value in LANGUAGES else DEFAULT_LANGUAGE
 
 
 def translate_console_text(value: object, lang: str | None = None) -> str:
