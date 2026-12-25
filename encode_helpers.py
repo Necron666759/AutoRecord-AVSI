@@ -168,7 +168,7 @@ def ffmpeg_raw_wav_args(
 
 def select_capture_profile(
     monitor_source: str,
-    timeout: float = 0.35,
+    timeout: float = 0.75,
 ) -> CaptureProfile:
     """Preflight candidate formats before playback; accept only real PCM output.
 
