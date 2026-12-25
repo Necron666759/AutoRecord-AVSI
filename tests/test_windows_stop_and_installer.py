@@ -1,4 +1,6 @@
 import ast
+import os
+import sys
 import unittest
 from pathlib import Path
 
@@ -209,6 +211,22 @@ class WindowsProcessApiPrototypeTests(unittest.TestCase):
         )
         heap_field = next(item for item in fields.elts if ast.literal_eval(item.elts[0]) == "th32DefaultHeapID")
         self.assertEqual(ast.unparse(heap_field.elts[1]), "ctypes.c_size_t")
+
+
+
+class WindowsProcessApiRuntimeTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "requires native Windows WinAPI")
+    def test_process_snapshot_and_executable_lookup_on_current_process(self):
+        win_port = str(ROOT / "WinPort")
+        if win_port not in sys.path:
+            sys.path.insert(0, win_port)
+        import win_process
+
+        pid = os.getpid()
+        processes = win_process.list_processes()
+        self.assertTrue(any(process.pid == pid for process in processes))
+        self.assertTrue(win_process.is_pid_alive(pid))
+        self.assertTrue(win_process.get_process_exe_path(pid))
 
 
 if __name__ == "__main__":
