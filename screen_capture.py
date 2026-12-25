@@ -172,7 +172,18 @@ def start_video_capture(
             "-f", str(out_path),
         ]
         print(f"Захват видео запущен (wf-recorder / Wayland, {fps}fps)...")
-        return subprocess.Popen(cmd)
+        proc = subprocess.Popen(cmd)
+        # wf-recorder has no machine-readable first-frame progress channel.
+        # Record process startup explicitly; do NOT label it as first frame.
+        started_ns = time.monotonic_ns()
+        print("[AVSI_CAPTURE_TIMING] " + json.dumps({
+            "event": "video_capture_process_started",
+            "monotonic_ns": started_ns,
+            "backend": "wf-recorder",
+            "pid": proc.pid,
+            "first_frame_timestamp_available": False,
+        }, separators=(",", ":")), flush=True)
+        return proc
 
     # --- x11 (в т.ч. XWayland) — как и раньше ---
     display = os.environ.get("DISPLAY", ":0")
