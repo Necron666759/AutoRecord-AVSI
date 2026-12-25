@@ -15,9 +15,10 @@ ffmpeg-аргументы. Используется:
 
 Требования по качеству (заданы пользователем):
   - Исходная (сырая) запись всегда идёт в максимальном разумном качестве:
-    96 kHz / 24 bit PCM (WAV) — см. RAW_CAPTURE_RATE / RAW_CAPTURE_SAMPLE_FMT.
+    лучший доступный формат PulseAudio/PipeWire; фактические параметры WAV
+    соответствуют успешно согласованному профилю захвата.
   - Если пользователь НЕ выбрал ни один контейнер в меню — итоговый файл
-    так и остаётся WAV 96kHz/24bit (без перекодирования).
+    так и остаётся WAV с исходными параметрами захвата (без перекодирования).
   - Lossy-контейнеры (mp3/aac/ogg) кодируются из этого сырья с "потолком"
     качества, который они реально поддерживают: 320 kbit CBR, 48 kHz.
     ВАЖНО: у mp3 (и вообще у lossy-кодеков) нет понятия "битность" в
@@ -25,8 +26,8 @@ ffmpeg-аргументы. Используется:
     "24 бита" технически неприменимо к mp3-потоку; максимум, что можно
     сделать — кодировать из 24-битного источника с максимальным битрейтом,
     что и делается.
-  - FLAC — lossless, поэтому сохраняет полные 96kHz/24bit (даунсемплинг
-    ему не нужен и только вредит).
+  - FLAC — lossless относительно PCM-входа; частота и канальность
+    определяются входным WAV.
 """
 
 from __future__ import annotations
@@ -256,7 +257,7 @@ def _3gp_fallback_audio_args() -> list[str]:
              "-ar", str(LOSSY_TARGET_RATE), "-ac", "2"]
 
 
-# Контейнеры, физически способные нести сырой PCM-звук 96kHz/24bit без
+# Контейнеры, физически способные нести сырой PCM-звук (для mux используется PCM24) без
 # каких-либо жалоб со стороны ffmpeg-мьюксера (проверено эмпирически).
 VIDEO_PCM_CAPABLE: frozenset[str] = frozenset({"mp4", "mkv", "avi", "mov"})
 
@@ -319,7 +320,7 @@ def video_default_audio_args(video_container_id: str, capture_profile: CapturePr
     video_default_audio_reason)."""
     if video_container_id in VIDEO_PCM_CAPABLE:
         profile = capture_profile or _DEFAULT_CAPTURE
-        return ["-c:a", profile.wav_codec, "-ar", str(profile.rate),
+        return ["-c:a", "pcm_s24le", "-ar", str(profile.rate),
                  "-ac", str(profile.channels)]
     fallback_fn = _VIDEO_AUDIO_FALLBACK_FNS.get(video_container_id)
     if fallback_fn is None:
