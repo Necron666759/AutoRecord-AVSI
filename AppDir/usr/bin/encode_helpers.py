@@ -191,11 +191,6 @@ def select_capture_profile(
                 proc.terminate()
                 stdout, stderr = proc.communicate(timeout=2)
             if stdout and len(stdout) >= profile.frame_size:
-                print(
-                    f"Формат захвата выбран: {profile.rate} Hz, "
-                    f"{profile.label}, {profile.channels} ch "
-                    f"({profile.frame_size} bytes/frame)."
-                )
                 return profile
             detail = (stderr or b"").decode("utf-8", "replace").strip()
             failures.append(
