@@ -81,7 +81,7 @@ class RecorderGUI(tk.Tk):
         self.container_var = tk.StringVar(value="")   # '' = не выбран -> WAV по умолчанию
         # Контейнер ЗВУКА внутри видео (независимо от container_var,
         # который для видео задаёт контейнер видео) — '' = не выбран ->
-        # WAV 96kHz/24bit (там, где выбранный видео-контейнер это
+        # WAV 96 kHz (там, где выбранный видео-контейнер это
         # физически поддерживает, см. format_options.VIDEO_PCM_CAPABLE).
         self.audio_container_var = tk.StringVar(value="")
         self.dest_var = tk.StringVar(value=str(Path.home()))
