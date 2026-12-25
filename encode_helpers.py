@@ -194,13 +194,13 @@ def _parec_stream_matches(
         ["pactl", "list", "source-outputs"],
         capture_output=True, text=True, check=True, timeout=3,
     )
-    for block in re.split(r"(?=Source Output #\\d+)", result.stdout):
+    for block in re.split(r"(?=Source Output #\d+)", result.stdout):
         pid_match = re.search(
-            r'application\\.process\\.id\\s*=\\s*"?([0-9]+)"?', block,
+            r'application\.process\.id\s*=\s*"?([0-9]+)"?', block,
         )
-        source_match = re.search(r"^\\s*Source:\\s*(\\d+)", block, re.MULTILINE)
+        source_match = re.search(r"^\s*Source:\s*(\d+)", block, re.MULTILINE)
         spec_match = re.search(
-            r"^\\s*Sample Specification:\\s*(\\S+)\\s+(\\d+)ch\\s+(\\d+)Hz",
+            r"^\s*Sample Specification:\s*(\S+)\s+(\d+)ch\s+(\d+)Hz",
             block, re.MULTILINE,
         )
         if not pid_match or int(pid_match.group(1)) != parec_pid:
