@@ -59,7 +59,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "choose_btn": "Выбрать...",
         "capture_fallback_label": "Аварийный режим: писать весь звук системы (без изоляции по Firefox)",
         "video_audio_label": "Звук внутри видео:",
-        "audio_container_default": "(не выбрано) -> WAV в фактическом формате аудио, если контейнер поддерживает",
+        "audio_container_default": "(не выбрано) -> WAV, если контейнер поддерживает",
 
         "start_btn": "▶ Запустить запись",
         "stop_btn": "■ Остановить",
@@ -126,7 +126,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "choose_btn": "Browse...",
         "capture_fallback_label": "Fallback mode: record all system audio (no Firefox isolation)",
         "video_audio_label": "Audio inside video:",
-        "audio_container_default": "(not selected) -> WAV in the actual audio format, if supported by the container",
+        "audio_container_default": "(not selected) -> WAV, if supported by the container",
 
         "start_btn": "▶ Start recording",
         "stop_btn": "■ Stop",
