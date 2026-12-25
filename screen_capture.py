@@ -40,11 +40,49 @@ Wayland-сессии GNOME/KDE, т.к. Firefox по умолчанию може�
 from __future__ import annotations
 
 import os
+import json
+import threading
+import time
 import shutil
 import subprocess
 from pathlib import Path
 
 from format_options import video_codec_args
+
+
+def _watch_ffmpeg_first_frame(proc: subprocess.Popen, backend: str) -> None:
+    """Log the first encoded frame using FFmpeg's machine-readable progress pipe."""
+    stream = proc.stdout
+    if stream is None:
+        return
+    try:
+        for raw_line in stream:
+            line = raw_line.decode("utf-8", errors="replace").strip() if isinstance(raw_line, bytes) else raw_line.strip()
+            if not line.startswith("frame="):
+                continue
+            try:
+                frame_number = int(line.partition("=")[2].strip())
+            except ValueError:
+                continue
+            if frame_number >= 1:
+                now_ns = time.monotonic_ns()
+                print("[AVSI_CAPTURE_TIMING] " + json.dumps({
+                    "event": "video_first_encoded_frame",
+                    "monotonic_ns": now_ns,
+                    "backend": backend,
+                    "frame": frame_number,
+                }, separators=(",", ":")), flush=True)
+                return
+    except (OSError, ValueError):
+        return
+
+
+def _start_progress_reader(proc: subprocess.Popen, backend: str) -> subprocess.Popen:
+    threading.Thread(
+        target=_watch_ffmpeg_first_frame, args=(proc, backend),
+        name="avsi-video-first-frame", daemon=True,
+    ).start()
+    return proc
 
 # ffmpeg-флаг -> "ключ" приватной опции кодека для wf-recorder (-p ключ=значение)
 _WFRECORDER_OPT_MAP = {
@@ -134,7 +172,8 @@ def start_video_capture(
             "-f", str(out_path),
         ]
         print(f"Захват видео запущен (wf-recorder / Wayland, {fps}fps)...")
-        return subprocess.Popen(cmd)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=1)
+    return _start_progress_reader(proc, "x11grab")
 
     # --- x11 (в т.ч. XWayland) — как и раньше ---
     display = os.environ.get("DISPLAY", ":0")
@@ -144,6 +183,7 @@ def start_video_capture(
         "-video_size", f"{geom['capture_width']}x{geom['capture_height']}",
         "-i", f"{display}+{geom['capture_x']},{geom['capture_y']}",
         *video_codec_args(container_id),
+        "-stats_period", "0.05", "-progress", "pipe:1",
         str(out_path),
     ]
     print(f"Захват видео запущен (x11grab, {fps}fps)...")
