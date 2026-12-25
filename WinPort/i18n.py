@@ -84,6 +84,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "audio_check_timeout": "\n[проверка звука не уложилась в {sec} с и была прервана]\n",
         "source_firefox_detect_error": "WARNING: не удалось определить исходный Firefox ({exc}).\\n",
         "source_firefox_closing": "Аккуратно закрываю исходный Firefox (pid {pid}) после копирования профиля...\\n",
+        "source_firefox_profile_copy": "Копирую профиль во временную папку...\\n",
         "source_firefox_force_close": "Исходный Firefox не закрылся штатно; завершаю оставшееся дерево процессов.\\n",
         "source_firefox_closed": "Исходный Firefox закрыт.\\n",
         "worker_no_output": "\n[процесс не вывел ни одной строки — если это неожиданно, "
@@ -151,6 +152,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "audio_check_timeout": "\n[the audio check did not finish within {sec} s and was aborted]\n",
         "source_firefox_detect_error": "WARNING: could not identify the source Firefox ({exc}).\\n",
         "source_firefox_closing": "Gracefully closing source Firefox (pid {pid}) after profile copy...\\n",
+        "source_firefox_profile_copy": "Copying profile to a temporary directory...\\n",
         "source_firefox_force_close": "Source Firefox did not exit gracefully; terminating the remaining process tree.\\n",
         "source_firefox_closed": "Source Firefox closed.\\n",
         "worker_no_output": "\n[the process printed nothing - if that is unexpected, "
