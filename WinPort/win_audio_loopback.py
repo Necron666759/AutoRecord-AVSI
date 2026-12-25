@@ -100,6 +100,10 @@ VT_BLOB = 65
 CLSCTX_ALL = 0x17
 COINIT_MULTITHREADED = 0x0
 
+WAIT_OBJECT_0 = 0x00000000
+WAIT_TIMEOUT = 0x00000102
+WAIT_FAILED = 0xFFFFFFFF
+
 
 def _s32(value: int) -> int:
     value &= 0xFFFFFFFF
@@ -271,6 +275,7 @@ class ByteStream:
         self._chunks: collections.deque[bytes] = collections.deque()
         self._cv = threading.Condition()
         self._closed = False
+        self.bytes_written = 0
 
     def write(self, data: bytes) -> None:
         if not data:
@@ -279,6 +284,7 @@ class ByteStream:
             if self._closed:
                 return
             self._chunks.append(data)
+            self.bytes_written += len(data)
             self._cv.notify()
 
     def close(self) -> None:
@@ -343,6 +349,69 @@ def pump_packets(
         wait(0.1)
 
 
+class AdaptiveEventWait:
+    """Event wait with a bounded fallback to polling GetNextPacketSize.
+
+    Some drivers/OS combinations accept an event-driven loopback stream but
+    never signal its event. Keep checking the capture client instead of
+    silently waiting for the whole recording.
+    """
+
+    def __init__(
+        self,
+        event_handle,
+        wait_for_event: Callable[[object, int], int],
+        get_last_error: Callable[[], int],
+        on_fallback: Callable[[str], None],
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        starvation_timeout: float = 1.5,
+        poll_interval: float = 0.005,
+    ) -> None:
+        self.event_handle = event_handle
+        self.wait_for_event = wait_for_event
+        self.get_last_error = get_last_error
+        self.on_fallback = on_fallback
+        self.clock = clock
+        self.sleep = sleep
+        self.starvation_timeout = starvation_timeout
+        self.poll_interval = poll_interval
+        self.last_packet_at = clock()
+        self.polling = event_handle is None
+        self.event_wakeups = 0
+
+    def note_packet(self) -> None:
+        self.last_packet_at = self.clock()
+
+    def __call__(self, timeout: float) -> None:
+        if self.event_handle is None:
+            self.sleep(min(timeout, self.poll_interval))
+            return
+
+        if not self.polling:
+            if self.clock() - self.last_packet_at >= self.starvation_timeout:
+                self.polling = True
+                self.on_fallback(
+                    f"событийный WASAPI не выдал PCM-пакетов за "
+                    f"{self.starvation_timeout:.1f}с; переключаюсь на опрос"
+                )
+            else:
+                result = self.wait_for_event(self.event_handle, max(1, int(timeout * 1000)))
+                if result == WAIT_OBJECT_0:
+                    self.event_wakeups += 1
+                    return
+                if result == WAIT_TIMEOUT:
+                    return
+                error = self.get_last_error() if result == WAIT_FAILED else result
+                self.polling = True
+                self.on_fallback(
+                    f"ожидание WASAPI event завершилось кодом 0x{error:08X}; "
+                    "переключаюсь на опрос"
+                )
+
+        self.sleep(min(timeout, self.poll_interval))
+
+
 # --------------------------------------------------------------------------
 # Низкоуровневый COM через vtable
 # --------------------------------------------------------------------------
@@ -387,6 +456,8 @@ if _IS_WIN:
     _kernel32.WaitForSingleObject.restype = c_uint32
     _kernel32.CloseHandle.argtypes = [c_void_p]
     _kernel32.CloseHandle.restype = c_int
+    _kernel32.GetLastError.argtypes = []
+    _kernel32.GetLastError.restype = c_uint32
     _ActivateAudioInterfaceAsync = _mmdevapi.ActivateAudioInterfaceAsync
     _ActivateAudioInterfaceAsync.argtypes = [c_wchar_p, POINTER(GUID), POINTER(PROPVARIANT), c_void_p, POINTER(c_void_p)]
     _ActivateAudioInterfaceAsync.restype = c_long   # НЕ HRESULT: иначе ctypes бросит голый OSError
@@ -524,7 +595,10 @@ class _BaseCapture:
         self.description = ""
         self.attempt_log: list[str] = []
         self.audible_frames = 0     # кадры с реальным (не нулевым) звуком
-        self.total_frames = 0
+        self.total_frames = 0       # кадры из WASAPI-пакетов (включая silent-пакеты)
+        self.packet_count = 0
+        self.event_wakeups = 0
+        self.polling_fallback = False
         self.error: "BaseException | None" = None
         self._stream = ByteStream()
         self._thread: "threading.Thread | None" = None
@@ -552,12 +626,21 @@ class _BaseCapture:
             err, self._start_error = self._start_error, None
             self._thread.join(timeout=3)
             raise err  # type: ignore[misc]
+        for entry in self.attempt_log:
+            print(f"WASAPI init: {entry}")
 
     def stop(self, timeout: float = 10.0) -> None:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=timeout)
         self._stream.close()
+        print(
+            f"WASAPI итог: packets={self.packet_count}, "
+            f"packet_frames={self.total_frames}, audible_frames={self.audible_frames}, "
+            f"event_wakeups={self.event_wakeups}, "
+            f"polling_fallback={'yes' if self.polling_fallback else 'no'}, "
+            f"queued_pcm_bytes={self._stream.bytes_written}"
+        )
 
     def poll(self):
         return None if (self._thread is not None and self._thread.is_alive()) else 0
@@ -648,6 +731,17 @@ class _BaseCapture:
         bpf = attempt.fmt.bytes_per_frame
         n_t = c_uint32()
 
+        def on_wait_fallback(reason: str) -> None:
+            self.polling_fallback = True
+            print(f"WARNING: {reason}.", file=sys.stderr)
+
+        waiter = AdaptiveEventWait(
+            event,
+            wait_for_event=lambda handle, ms: _kernel32.WaitForSingleObject(handle, ms),
+            get_last_error=lambda: int(_kernel32.GetLastError()),
+            on_fallback=on_wait_fallback,
+        )
+
         def next_packet():
             _check(_call(cc, _CC_GET_NEXT_PACKET_SIZE, (POINTER(c_uint32),), byref(n_t)), "GetNextPacketSize")
             if n_t.value == 0:
@@ -657,14 +751,23 @@ class _BaseCapture:
                               (POINTER(c_void_p), POINTER(c_uint32), POINTER(c_uint32), c_void_p, c_void_p),
                               byref(data), byref(frames), byref(flags), None, None), "GetBuffer")
             nframes = frames.value
-            if hr != 0 or nframes == 0 or not data.value:   # AUDCLNT_S_BUFFER_EMPTY
+            if hr != 0 or nframes == 0:   # AUDCLNT_S_BUFFER_EMPTY
                 if nframes:
                     _call(cc, _CC_RELEASE_BUFFER, (c_uint32,), nframes)
                 return None
             n_bytes = nframes * bpf
             silent = bool(flags.value & AUDCLNT_BUFFERFLAGS_SILENT)
-            chunk = bytes(n_bytes) if silent else ctypes.string_at(data.value, n_bytes)
+            if silent:
+                # WASAPI may provide a null data pointer for a silent packet.
+                chunk = bytes(n_bytes)
+            elif not data.value:
+                _call(cc, _CC_RELEASE_BUFFER, (c_uint32,), nframes)
+                return None
+            else:
+                chunk = ctypes.string_at(data.value, n_bytes)
             _call(cc, _CC_RELEASE_BUFFER, (c_uint32,), nframes)
+            waiter.note_packet()
+            self.packet_count += 1
             return chunk
 
         def on_packet(chunk: bytes) -> None:
@@ -673,13 +776,9 @@ class _BaseCapture:
             if chunk.count(0) != len(chunk):
                 self.audible_frames += frames
 
-        if event:
-            wait = lambda t: _kernel32.WaitForSingleObject(event, int(t * 1000))  # noqa: E731
-        else:
-            wait = lambda t: time.sleep(min(t, 0.005))  # noqa: E731
-
-        pump_packets(next_packet, wait, self._stream.write, self._stop,
+        pump_packets(next_packet, waiter, self._stream.write, self._stop,
                      attempt.fmt.rate, bpf, on_packet=on_packet)
+        self.event_wakeups = waiter.event_wakeups
 
 
 class ProcessLoopbackCapture(_BaseCapture):
