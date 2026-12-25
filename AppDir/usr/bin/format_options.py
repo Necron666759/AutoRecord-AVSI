@@ -65,7 +65,7 @@ RAW_CAPTURE_CANDIDATES: tuple[CaptureProfile, ...] = tuple(
     for parec_fmt, ffmpeg_fmt, wav_codec, bits, width, label in (
         ("s24le", "s24le", "pcm_s24le", 24, 3, "PCM 24-bit packed"),
         ("float32le", "f32le", "pcm_f32le", 32, 4, "Float 32-bit"),
-        ("s24-32le", "s32le", "pcm_s24le", 24, 4, "PCM 24-bit in 32-bit word"),
+        ("s32le", "s32le", "pcm_s32le", 32, 4, "PCM 32-bit integer"),
         ("s16le", "s16le", "pcm_s16le", 16, 2, "PCM 16-bit"),
     )
 )
