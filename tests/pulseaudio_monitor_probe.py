@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure PulseAudio monitor readiness with AVSI's libpulse-simple keepalive."""
+"""Exercise PulseAudio monitor readiness and AVSI's adaptive capture preflight."""
 from __future__ import annotations
 
 import ctypes
@@ -17,6 +17,9 @@ import threading
 import time
 import wave
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from encode_helpers import select_capture_profile
 
 
 class SampleSpec(ctypes.Structure):
@@ -276,6 +279,15 @@ def main():
             # Start the exact libpulse-simple keepalive AVSI uses before parec.
             keepalive = PulseKeepalive(capture_sink)
             time.sleep(0.1)
+            capture_profile = select_capture_profile(source)
+            print(
+                "AVSI selected capture profile:",
+                f"rate={capture_profile.rate}",
+                f"format={capture_profile.parec_format}",
+                f"channels={capture_profile.channels}",
+                f"frame_size={capture_profile.frame_size}",
+                flush=True,
+            )
             parec = subprocess.Popen([
                 "parec", "--device", source, "--raw",
                 "--format=s16le", "--rate=48000", "--channels=2",
