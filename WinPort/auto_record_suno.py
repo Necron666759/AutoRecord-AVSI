@@ -1639,10 +1639,18 @@ def list_audio_devices() -> int:
     return run_audio_diagnostics()
 
 
-def setup_control_channel(control_stdin: bool) -> None:
+def setup_control_channel(
+    control_stdin: bool,
+    on_stop: "Callable[[str], None] | None" = None,
+) -> None:
     """Подготовка к работе под управлением GUI (общая для Suno- и YouTube-воркера):
     предупреждение, если stdout недоступен и журнал идёт в файл, и — при флаге
-    --control-stdin — запуск слушателя команды STOP в stdin (см. win_stdio.py)."""
+    --control-stdin — запуск слушателя команды STOP в stdin (см. win_stdio.py).
+
+    on_stop вызывается до KeyboardInterrupt; YouTube использует его, чтобы
+    пометить остановку даже если ошибка финализации записи прервёт обычный
+    возврат из record_and_save_video().
+    """
     if _STDIO_LOG_FILE is not None:
         print(f"WARNING: стандартный вывод недоступен, лог дублируется в файл: {_STDIO_LOG_FILE}")
     if control_stdin:
@@ -1651,6 +1659,8 @@ def setup_control_channel(control_stdin: bool) -> None:
                 print("\nПолучена команда остановки от интерфейса.")
             else:
                 print("\nКанал управления закрыт (интерфейс завершился) — останавливаюсь.")
+            if on_stop is not None:
+                on_stop(reason)
             win_stdio.interrupt_main_thread(reason)
 
         if win_stdio.start_stdin_stop_listener(_on_stop_command) is None:
