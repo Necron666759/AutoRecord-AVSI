@@ -1091,8 +1091,13 @@ def _watch_parec_stdout_readable(parec_stdout, started_ns, timeout=10.0, poll_in
 
 def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: list,
                            block_bytes: int = _AUDIO_RELAY_BLOCK_BYTES,
-                           first_data_event=None) -> None:
+                           first_data_event=None, capture_profile=None) -> None:
     """Relay PCM without waiting for a full block in Python's buffered pipe reader."""
+    profile = capture_profile
+    sample_rate = profile.rate if profile is not None else _AUDIO_SAMPLE_RATE
+    channels = profile.channels if profile is not None else _AUDIO_CHANNELS
+    sample_width = profile.bytes_per_sample if profile is not None else _AUDIO_SAMPLE_WIDTH
+    frame_size = profile.frame_size if profile is not None else _AUDIO_FRAME_SIZE
     started_ns = time.monotonic_ns()
     previous_read_started_ns = previous_read_completed_ns = None
     total_frames = total_bytes = blocks = zero_blocks = nonzero_blocks = 0
