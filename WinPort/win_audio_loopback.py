@@ -223,13 +223,16 @@ class Attempt:
     event_driven: bool
     autoconvert: bool
     buffer_hns: int
+    src_default_quality: bool = True
 
     def flags(self) -> int:
         f = AUDCLNT_STREAMFLAGS_LOOPBACK
         if self.event_driven:
             f |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK
         if self.autoconvert:
-            f |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+            f |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+            if self.src_default_quality:
+                f |= AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
         return f
 
     def label(self) -> str:
@@ -252,11 +255,16 @@ def build_attempts(channels: int = 2, target_rate: int = 96000) -> list[Attempt]
     # Polling mode is different: it does not use EVENTCALLBACK and therefore
     # keeps an explicit 200 ms buffer duration.
     return [
+        # Match Microsoft's ApplicationLoopback sample first: stereo 44.1 kHz
+        # PCM16 + AUTOCONVERTPCM, without SRC_DEFAULT_QUALITY.
+        Attempt(lo_s16, True, True, 0, False),
         Attempt(hi_f32, True, True, 0),
         Attempt(hi_f32, True, False, 0),
         Attempt(mid_f32, True, True, 0),
         Attempt(hi_s24, True, True, 0),
         Attempt(lo_s16, True, False, 0),
+        # Polling fallbacks include the same known-good Microsoft format.
+        Attempt(lo_s16, False, True, buf, False),
         Attempt(hi_f32, False, True, buf),
         Attempt(mid_f32, False, True, buf),
         Attempt(lo_s16, False, False, buf),
