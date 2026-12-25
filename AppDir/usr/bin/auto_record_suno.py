@@ -89,12 +89,14 @@ install_console_translation()
 
 from format_options import (
     RAW_CAPTURE_RATE, RAW_CAPTURE_BIT_DEPTH, RAW_CAPTURE_WAV_CODEC, RAW_CAPTURE_FRAME_SIZE,
+    RAW_CAPTURE_CANDIDATES,
 )
 from encode_helpers import (
     parec_raw_capture_args,
     ffmpeg_raw_wav_args,
     encode_final_audio,
     output_suffix_for_container,
+    select_capture_profile,
 )
 
 
@@ -2502,9 +2504,10 @@ def record_and_save_track(
     dest_dir: Path,
     monitor_source: str,
     stop_event: "threading.Event | None" = None,
+    capture_profile=None,
 ) -> Path:
     """Ждёт начала воспроизведения одного трека, записывает его в
-    96kHz/24bit WAV, затем при необходимости кодирует в выбранный
+    WAV в фактически выбранном формате захвата, затем при необходимости кодирует в выбранный
     пользователем контейнер (args.container: mp3/aac/ogg/flac или None —
     см. format_options.py и encode_helpers.py), и сохраняет итоговый
     файл. Возвращает путь к сохранённому файлу.
@@ -2512,6 +2515,7 @@ def record_and_save_track(
     Может выбрасывать исключения (в т.ч. связанные с потерей интернета) —
     вызывающий код в main() решает, как на это реагировать, не завершая
     работу всего скрипта."""
+    capture_profile = capture_profile or RAW_CAPTURE_CANDIDATES[0]
     print(f"Автообнаружение трека и выставление playbackRate={args.rate}...")
     info = prime_and_wait_for_playback(session, args.rate)
 
@@ -2536,7 +2540,7 @@ def record_and_save_track(
         print(f"Удаляю старый временный файл записи: {raw_wav}")
         raw_wav.unlink()
 
-    print(f"Запускаю запись (parec -> [gate] -> ffmpeg, {RAW_CAPTURE_RATE}Hz/{RAW_CAPTURE_BIT_DEPTH}bit)...")
+    print(f"Запускаю запись (parec -> [gate] -> ffmpeg, {capture_profile.rate}Hz/{capture_profile.bit_depth}bit, {capture_profile.label})...")
     parec_proc = None
     ffmpeg_proc = None
     relay_thread = None
@@ -2546,11 +2550,11 @@ def record_and_save_track(
     gate = RecordingGate(initially_open=True)
     try:
         parec_proc = subprocess.Popen(
-            parec_raw_capture_args(monitor_source),
+            parec_raw_capture_args(monitor_source, capture_profile),
             stdout=subprocess.PIPE,
         )
         ffmpeg_proc = subprocess.Popen(
-            ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav),
+            ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav, capture_profile),
             stdin=subprocess.PIPE,
         )
         # ffmpeg больше не читает напрямую из stdout parec: между ними стоит
@@ -2562,6 +2566,7 @@ def record_and_save_track(
         relay_thread = threading.Thread(
             target=_relay_audio_to_encoder,
             args=(parec_proc.stdout, ffmpeg_proc.stdin, gate, relay_stop_event),
+            kwargs={"frame_size": capture_profile.frame_size},
             daemon=True,
         )
         relay_thread.start()
@@ -2642,9 +2647,9 @@ def record_and_save_track(
         tempo_filter_args = ["-filter:a", f"atempo={1/args.rate}"]
 
     if args.container:
-        print(f"Кодирую в {args.container} (320kbit CBR / 48kHz, из 96kHz/24bit источника)...")
+        print(f"Кодирую в {args.container} из WAV {capture_profile.rate}Hz/{capture_profile.bit_depth}bit...")
     else:
-        print("Контейнер не выбран — оставляю как WAV 96kHz/24bit (без перекодирования).")
+        print(f"Контейнер не выбран — оставляю WAV {capture_profile.rate}Hz/{capture_profile.bit_depth}bit (без перекодирования).")
 
     # Если нужен atempo (rate != 1.0), а контейнер не выбран (чистый WAV),
     # atempo всё равно нужно применить — encode_final_audio() в этом
@@ -2655,7 +2660,7 @@ def record_and_save_track(
         subprocess.run(
             [ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y",
              "-i", str(raw_wav), *tempo_filter_args,
-             "-c:a", RAW_CAPTURE_WAV_CODEC, str(tempo_applied)],
+             "-c:a", capture_profile.wav_codec, str(tempo_applied)],
             check=True,
         )
         raw_wav.unlink(missing_ok=True)
@@ -2705,7 +2710,7 @@ def main() -> int:
                           "ffmpeg нет кодека, нужного для выбранного --container")
     ap.add_argument("--container", default=None, choices=["mp3", "aac", "ogg", "flac"],
                      help="В какой контейнер кодировать после записи (используется блочным "
-                          "GUI). Если не задано — итоговый файл остаётся WAV 96kHz/24bit "
+                          "GUI). Если не задано — итоговый файл остаётся WAV в формате захвата "
                           "без перекодирования (пункт 3 требований).")
     ap.add_argument("--list-audio-devices", action="store_true",
                      help="Показать список звуковых устройств (sink'ов) и default sink, "
@@ -2769,8 +2774,16 @@ def main() -> int:
         session.quit()
         raise
     print(f"Захват изолирован: {monitor_source} (только firefox-bin pid={session.firefox_pid} и его потомки)")
-
     keepalive_proc = start_silence_keepalive(audio_isolator.null_sink_name)
+    try:
+        capture_profile = select_capture_profile(monitor_source)
+        print(f"Формат захвата выбран: {capture_profile.rate} Hz, {capture_profile.label}, {capture_profile.channels} ch ({capture_profile.frame_size} bytes/frame).")
+    except Exception:
+        if keepalive_proc is not None:
+            keepalive_proc.stop()
+        audio_isolator.stop()
+        session.quit()
+        raise
     if keepalive_proc is not None:
         print(f"Держу виртуальный sink активным во время пауз (sink: {audio_isolator.null_sink_name}).")
 
@@ -2790,7 +2803,7 @@ def main() -> int:
         while True:
             try:
                 final_out = record_and_save_track(
-                    session, args, ffmpeg_bin, dest_dir, monitor_source, stop_event,
+                    session, args, ffmpeg_bin, dest_dir, monitor_source, stop_event, capture_profile=capture_profile,
                 )
                 saved_tracks.append(final_out)
                 if stop_event.is_set():

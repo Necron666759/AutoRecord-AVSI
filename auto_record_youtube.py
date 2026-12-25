@@ -65,6 +65,7 @@ import re
 import shutil
 import signal
 import subprocess
+import struct
 import sys
 import threading
 import time
@@ -96,6 +97,7 @@ from auto_record_suno import (
 from format_options import (
     RAW_CAPTURE_RATE,
     RAW_CAPTURE_WAV_CODEC,
+    RAW_CAPTURE_CANDIDATES,
     FFMPEG_MUXER_NAME,
     compatible_audio_choices,
     get_container,
@@ -106,6 +108,7 @@ from encode_helpers import (
     encode_final_audio,
     output_suffix_for_container,
     resolve_video_mux_audio_args,
+    select_capture_profile,
 )
 from screen_capture import start_video_capture
 from pipewire_diagnostics import collect_pipewire_snapshot
@@ -1090,8 +1093,13 @@ def _watch_parec_stdout_readable(parec_stdout, started_ns, timeout=10.0, poll_in
 
 def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: list,
                            block_bytes: int = _AUDIO_RELAY_BLOCK_BYTES,
-                           first_data_event=None) -> None:
+                           first_data_event=None, capture_profile=None) -> None:
     """Relay PCM without waiting for a full block in Python's buffered pipe reader."""
+    profile = capture_profile
+    sample_rate = profile.rate if profile is not None else _AUDIO_SAMPLE_RATE
+    channels = profile.channels if profile is not None else _AUDIO_CHANNELS
+    sample_width = profile.bytes_per_sample if profile is not None else _AUDIO_SAMPLE_WIDTH
+    frame_size = profile.frame_size if profile is not None else _AUDIO_FRAME_SIZE
     started_ns = time.monotonic_ns()
     previous_read_started_ns = previous_read_completed_ns = None
     total_frames = total_bytes = blocks = zero_blocks = nonzero_blocks = 0
@@ -1147,13 +1155,13 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
                 take = block_bytes if len(pending) >= block_bytes else len(pending)
                 pcm = bytes(pending[:take])
                 del pending[:take]
-                if len(pcm) % _AUDIO_FRAME_SIZE:
+                if len(pcm) % frame_size:
                     raise RuntimeError(
                         "PCM byte count is not frame-aligned: {}".format(len(pcm))
                     )
                 block_completed_ns = time.monotonic_ns()
                 block_started_ns = pending_started_ns or read_started_ns
-                frames = len(pcm) // _AUDIO_FRAME_SIZE
+                frames = len(pcm) // frame_size
                 nonzero_bytes = len(pcm) - pcm.count(0)
                 zero_block = nonzero_bytes == 0
                 if zero_block:
@@ -1238,11 +1246,11 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
         except (BrokenPipeError, OSError):
             pass
         finished_ns = time.monotonic_ns()
-        audio_ns = round(total_frames * 1_000_000_000 / _AUDIO_SAMPLE_RATE)
+        audio_ns = round(total_frames * 1_000_000_000 / sample_rate)
         summary.update({
             "blocks": blocks, "total_bytes": total_bytes, "total_frames": total_frames,
-            "sample_rate": _AUDIO_SAMPLE_RATE, "channels": _AUDIO_CHANNELS,
-            "sample_width_bytes": _AUDIO_SAMPLE_WIDTH, "frame_size_bytes": _AUDIO_FRAME_SIZE,
+            "sample_rate": sample_rate, "channels": channels,
+            "sample_width_bytes": sample_width, "frame_size_bytes": frame_size,
             "captured_audio_duration_ns": audio_ns, "relay_wall_duration_ns": finished_ns-started_ns,
             "wall_minus_audio_duration_ns": finished_ns-started_ns-audio_ns,
             "zero_pcm_blocks": zero_blocks, "nonzero_pcm_blocks": nonzero_blocks,
@@ -1258,23 +1266,69 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
         _audio_timing_event("audio_relay_summary", **summary)
 
 
-def _wav_audio_frame_count(path):
-    """Return decoded PCM frame count; a WAV header alone is not audio."""
+
+def _wav_audio_metadata(path):
+    """Return frames/rate/channel metadata for PCM and IEEE-float WAV files."""
     try:
         with wave.open(str(path), "rb") as wav_file:
-            return wav_file.getnframes()
+            return (
+                wav_file.getnframes(), wav_file.getframerate(),
+                wav_file.getnchannels(), wav_file.getsampwidth(), 1,
+            )
     except (OSError, EOFError, wave.Error):
-        return 0
+        pass
+
+    # Python's wave module rejects IEEE-float WAV (format tag 3) on
+    # supported Python versions. Parse the RIFF chunks so float32 capture
+    # remains a valid, measurable recording instead of being mistaken for
+    # an empty WAV.
+    try:
+        with Path(path).open("rb") as wav_file:
+            header = wav_file.read(12)
+            if len(header) != 12 or header[:4] not in (b"RIFF", b"RF64") or header[8:] != b"WAVE":
+                return None
+            fmt = None
+            data_size = None
+            while True:
+                chunk_header = wav_file.read(8)
+                if len(chunk_header) != 8:
+                    break
+                chunk_id, chunk_size = struct.unpack("<4sI", chunk_header)
+                chunk_data = wav_file.read(chunk_size)
+                if len(chunk_data) != chunk_size:
+                    return None
+                if chunk_id == b"fmt ":
+                    fmt = chunk_data
+                elif chunk_id == b"data":
+                    data_size = chunk_size
+                if chunk_size & 1:
+                    wav_file.seek(1, 1)
+                if fmt is not None and data_size is not None:
+                    break
+            if fmt is None or len(fmt) < 16 or data_size is None:
+                return None
+            format_tag, channels, rate, _byte_rate, block_align, bits = struct.unpack_from("<HHIIHH", fmt)
+            if format_tag == 0xFFFE and len(fmt) >= 40:
+                format_tag = struct.unpack_from("<H", fmt, 24)[0]
+            if format_tag not in (1, 3) or block_align <= 0 or rate <= 0:
+                return None
+            return data_size // block_align, rate, channels, bits // 8, format_tag
+    except (OSError, EOFError, struct.error):
+        return None
+
+
+def _wav_audio_frame_count(path):
+    """Return decoded PCM/float frame count; a WAV header alone is not audio."""
+    metadata = _wav_audio_metadata(path)
+    return metadata[0] if metadata else 0
 
 
 def _wav_audio_duration(path):
     """Return actual WAV duration using the sample rate stored in its header."""
-    try:
-        with wave.open(str(path), "rb") as wav_file:
-            rate = wav_file.getframerate()
-            return wav_file.getnframes() / rate if rate > 0 else 0.0
-    except (OSError, EOFError, wave.Error, ZeroDivisionError):
+    metadata = _wav_audio_metadata(path)
+    if not metadata or metadata[1] <= 0:
         return 0.0
+    return metadata[0] / metadata[1]
 
 
 def record_and_save_video(
@@ -1284,7 +1338,9 @@ def record_and_save_video(
     dest_dir: Path,
     monitor_source: str,
     stop_event: threading.Event | None = None,
+    capture_profile=None,
 ) -> Path:
+    capture_profile = capture_profile or RAW_CAPTURE_CANDIDATES[0]
     print("Автообнаружение видео (ждите начала воспроизведения)...")
     deadline = time.monotonic() + 600
     previous_identity = getattr(session, "_autorecord_last_video_identity", None)
@@ -1352,9 +1408,9 @@ def record_and_save_video(
             current_time=info.get("currentTime"), duration=info.get("duration"),
             ready_state=info.get("readyState"), paused=info.get("paused"),
             browser_perf_ms=info.get("browserPerfNowMs"), monitor_source=monitor_source,
-            audio_format="s24le", sample_rate=_AUDIO_SAMPLE_RATE, channels=_AUDIO_CHANNELS,
+            audio_format=capture_profile.parec_format, sample_rate=capture_profile.rate, channels=capture_profile.channels,
         )
-        parec_command = parec_raw_capture_args(monitor_source)
+        parec_command = parec_raw_capture_args(monitor_source, capture_profile)
         parec_spawned_ns = time.monotonic_ns()
         parec_proc = subprocess.Popen(parec_command, stdout=subprocess.PIPE)
         _audio_timing_event("parec_spawned", pid=parec_proc.pid,
@@ -1376,7 +1432,7 @@ def record_and_save_video(
             )
             pulse_state_thread.start()
         ffmpeg_audio_proc = subprocess.Popen(
-            ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav), stdin=subprocess.PIPE,
+            ffmpeg_raw_wav_args(ffmpeg_bin, raw_wav, capture_profile), stdin=subprocess.PIPE,
         )
         _audio_timing_event("ffmpeg_spawned", pid=ffmpeg_audio_proc.pid,
             elapsed_since_detection_ns=time.monotonic_ns()-audio_capture_start_ns,
@@ -1390,7 +1446,7 @@ def record_and_save_video(
             readiness_thread.start()
         audio_relay_thread = threading.Thread(
             target=_relay_parec_to_ffmpeg,
-            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors, _AUDIO_RELAY_BLOCK_BYTES, parec_first_data_event),
+            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors, capture_profile.rate * _AUDIO_RELAY_BLOCK_MS // 1000 * capture_profile.frame_size, parec_first_data_event, capture_profile),
             name="avsi-youtube-audio-relay", daemon=True,
         )
         audio_relay_thread.start()
@@ -1540,7 +1596,7 @@ def record_and_save_video(
             player_media_elapsed_seconds=player_media_elapsed,
             pcm_audio_duration_seconds=pcm_elapsed,
             pcm_minus_player_elapsed_seconds=pcm_elapsed-player_media_elapsed,
-            pcm_minus_player_elapsed_frames=round((pcm_elapsed-player_media_elapsed)*_AUDIO_SAMPLE_RATE),
+            pcm_minus_player_elapsed_frames=round((pcm_elapsed-player_media_elapsed)*capture_profile.rate),
             first_pcm_after_relay_start_ns=first_pcm_elapsed,
             relay_summary=audio_relay_summary,
         )
@@ -1593,11 +1649,11 @@ def record_and_save_video(
         raise RuntimeError("Видеофайл записи пуст или не создан.")
 
     audio_container_id = getattr(args, "audio_container", None)
-    audio_mux_args, audio_note = resolve_video_mux_audio_args(ffmpeg_bin, container_id, audio_container_id)
+    audio_mux_args, audio_note = resolve_video_mux_audio_args(ffmpeg_bin, container_id, audio_container_id, capture_profile)
     if audio_note:
         print(f"WARNING: {audio_note}", file=sys.stderr)
 
-    audio_desc = audio_container_id or ("WAV 96kHz/24bit" if not audio_note else "fallback (см. предупреждение выше)")
+    audio_desc = audio_container_id or (f"PCM24 {capture_profile.rate}Hz (video mux)" if not audio_note else "fallback (см. предупреждение выше)")
     print(f"Кодирую звук ({audio_desc}) и сшиваю с видео в {container_id} ({final_out.name})...")
     # H.264 (все видео-контейнеры, кроме webm, который использует VP9)
     # записан video-only захватом в length-prefixed (avcC) форме, как её
@@ -1713,7 +1769,7 @@ def main() -> int:
         "--container", default=None,
         choices=["mp4", "mkv", "webm", "avi", "mov", "flv", "3gp", "mp3", "aac", "ogg", "flac"],
         help="Видео- или audio-контейнер (audio-контейнер = записать только звук, без видео). "
-             "Если не задано — поведение как в Suno: WAV 96kHz/24bit без видео.",
+             "Если не задано — поведение как в Suno: WAV в фактическом формате захвата без видео.",
     )
     ap.add_argument(
         "--audio-container", default=None, choices=["mp3", "aac", "ogg", "flac"],
@@ -1722,7 +1778,7 @@ def main() -> int:
              "avi/mov/flv/3gp) — не все видео-контейнеры поддерживают все audio-"
              "контейнеры (см. format_options.VIDEO_AUDIO_COMPAT), несовместимая пара "
              "будет отклонена с понятным сообщением. Если не задано — звук в видео "
-             "остаётся WAV 96kHz/24bit там, где контейнер это физически поддерживает "
+             "остаётся несжатый PCM-звук там, где контейнер это физически поддерживает "
              "(mp4/mkv/avi/mov); для webm/flv/3gp, чья спецификация в принципе не "
              "допускает сырой WAV/PCM, используется лучший практически доступный "
              "вариант (см. предупреждение в выводе).",
@@ -1814,6 +1870,15 @@ def main() -> int:
     )
 
     keepalive_proc = start_silence_keepalive(audio_isolator.null_sink_name)
+    try:
+        capture_profile = select_capture_profile(monitor_source)
+        print(f"Формат захвата выбран: {capture_profile.rate} Hz, {capture_profile.label}, {capture_profile.channels} ch ({capture_profile.frame_size} bytes/frame).")
+    except Exception:
+        if keepalive_proc is not None:
+            keepalive_proc.stop()
+        audio_isolator.stop()
+        session.quit()
+        raise
 
     saved: list[Path] = []
     stop_event = threading.Event()
@@ -1824,7 +1889,7 @@ def main() -> int:
         while True:
             try:
                 final_out = record_and_save_video(
-                    session, args, ffmpeg_bin, dest_dir, monitor_source, stop_event,
+                    session, args, ffmpeg_bin, dest_dir, monitor_source, stop_event, capture_profile=capture_profile,
                 )
                 saved.append(final_out)
                 if stop_event.is_set():

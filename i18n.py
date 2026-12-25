@@ -45,10 +45,10 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "profile_empty_name": "Введите имя профиля.",
 
         "containers_group": "Во что конвертировать после записи "
-                             "(ничего не выбрано = WAV 96kHz/24bit по умолчанию)",
+                             "(ничего не выбрано = WAV в формате захвата)",
         "group_audio": "Аудио",
         "group_video": "Видео",
-        "container_default": "(не выбрано) -> WAV 96kHz/24bit",
+        "container_default": "(не выбрано) -> WAV в формате захвата",
 
         "url_label": "URL (необязательно):",
         "dest_label": "Папка сохранения:",
@@ -58,7 +58,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "display_server_x11": "X11",
         "display_server_wayland": "Wayland",
         "video_audio_label": "Звук внутри видео:",
-        "audio_container_default": "(не выбрано) -> WAV 96kHz/24bit, где контейнер это поддерживает",
+        "audio_container_default": "(не выбрано) -> WAV в формате захвата, где контейнер это поддерживает",
 
         "start_btn": "▶ Запустить запись",
         "stop_btn": "■ Остановить",
@@ -107,10 +107,10 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "profile_empty_name": "Enter a profile name.",
 
         "containers_group": "Convert to after recording "
-                             "(nothing selected = WAV 96kHz/24bit by default)",
+                             "(nothing selected = WAV in the selected capture format by default)",
         "group_audio": "Audio",
         "group_video": "Video",
-        "container_default": "(not selected) -> WAV 96kHz/24bit",
+        "container_default": "(not selected) -> WAV in the selected capture format",
 
         "url_label": "URL (optional):",
         "dest_label": "Save folder:",
@@ -120,7 +120,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
         "display_server_x11": "X11",
         "display_server_wayland": "Wayland",
         "video_audio_label": "Audio inside video:",
-        "audio_container_default": "(not selected) -> WAV 96kHz/24bit where the container supports it",
+        "audio_container_default": "(not selected) -> WAV in the selected capture format where supported",
 
         "start_btn": "▶ Start recording",
         "stop_btn": "■ Stop",
@@ -229,6 +229,10 @@ _CONSOLE_EN_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("ожидалось", "expected"),
     ("запись могла пройти некорректно (проверьте итоговый файл).", "the recording may be incomplete or incorrect (check the output file)."),
     ("Записано:", "Recorded:"),
+    ("Формат захвата выбран:", "Selected capture format:"),
+    ("Контейнер не выбран — оставляю WAV ", "Container not selected — keeping WAV "),
+    (" (без перекодирования).", " (without re-encoding)."),
+    ("Запускаю запись (parec -> [gate] -> ffmpeg, ", "Starting capture (parec -> [gate] -> ffmpeg, "),
     ("Замедляю обратно", "Restoring the original speed"),
     ("Кодирую в", "Encoding to"),
     ("Контейнер не выбран — оставляю как WAV", "No container selected — keeping WAV"),
