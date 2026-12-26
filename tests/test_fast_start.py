@@ -95,6 +95,7 @@ class WaitForPlaybackTests(unittest.TestCase):
                 ])
                 pause_calls = []
                 hold_calls = []
+                last_state = {}
 
                 class Session:
                     def execute_script(self, script, args=None):
@@ -105,12 +106,14 @@ class WaitForPlaybackTests(unittest.TestCase):
                             hold_calls.append(script)
                             return True
                         if script == module._STATE_SCRIPT:
-                            return next(states)
+                            last_state.update(next(states))
+                            return last_state
                         return None
 
                 module.wait_until_ready(Session(), timeout=1)
                 self.assertEqual(pause_calls, [module._PAUSE_SCRIPT])
                 self.assertEqual(hold_calls, [])
+                self.assertEqual(last_state["currentTime"], 1.4)
 
 
 if __name__ == "__main__":
