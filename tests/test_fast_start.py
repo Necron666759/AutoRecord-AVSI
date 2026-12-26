@@ -1,9 +1,17 @@
+import importlib.util
 import json
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
 
 import playback_sync as ps
+
+
+_WIN_SYNC_PATH = Path(__file__).resolve().parents[1] / "WinPort" / "playback_sync.py"
+_WIN_SPEC = importlib.util.spec_from_file_location("win_playback_sync", _WIN_SYNC_PATH)
+win_ps = importlib.util.module_from_spec(_WIN_SPEC)
+_WIN_SPEC.loader.exec_module(win_ps)
 
 # Минимальная имитация страницы YouTube для проверки перехватчика play().
 HARNESS = """
@@ -78,21 +86,34 @@ class WaitForPlaybackTests(unittest.TestCase):
         self.assertIsNone(info)
         self.assertEqual(session.released, 1)
 
-    def test_resumed_player_is_paused_again(self):
-        states = iter([{"paused": False, "seeking": False, "readyState": 4},
-                       {"paused": True, "seeking": False, "readyState": 4, "currentTime": 0}])
-        holds = []
+    def test_resumed_player_is_paused_without_rewinding_on_both_platforms(self):
+        for module in (ps, win_ps):
+            with self.subTest(module=module.__name__):
+                states = iter([
+                    {"paused": False, "seeking": False, "readyState": 4, "currentTime": 1.4},
+                    {"paused": True, "seeking": False, "readyState": 4, "currentTime": 1.4},
+                ])
+                pause_calls = []
+                hold_calls = []
+                last_state = {}
 
-        class Session:
-            def execute_script(self, script, args=None):
-                if script == ps._HOLD_SCRIPT:
-                    holds.append(1)
-                    return True
-                return next(states, {"paused": True, "seeking": False,
-                                     "readyState": 4, "currentTime": 0})
+                class Session:
+                    def execute_script(self, script, args=None):
+                        if script == module._PAUSE_SCRIPT:
+                            pause_calls.append(script)
+                            return True
+                        if script == module._HOLD_SCRIPT:
+                            hold_calls.append(script)
+                            return True
+                        if script == module._STATE_SCRIPT:
+                            last_state.update(next(states))
+                            return last_state
+                        return None
 
-        ps.wait_until_ready(Session(), timeout=1)
-        self.assertTrue(holds)
+                module.wait_until_ready(Session(), timeout=1)
+                self.assertEqual(pause_calls, [module._PAUSE_SCRIPT])
+                self.assertEqual(hold_calls, [])
+                self.assertEqual(last_state["currentTime"], 1.4)
 
 
 if __name__ == "__main__":

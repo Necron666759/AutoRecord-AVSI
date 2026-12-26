@@ -46,6 +46,14 @@ if (Number.isFinite(el.duration) && el.currentTime > 0.05
 return true;
 """
 
+# An unexpected resume must be stopped without moving the playhead.
+_PAUSE_SCRIPT = """
+const el = document.querySelector('video');
+if (!el) return false;
+el.pause();
+return true;
+"""
+
 _STATE_SCRIPT = """
 const el = document.querySelector('video');
 if (!el) return null;
@@ -96,6 +104,12 @@ def hold_at_start(session) -> float:
         raise RuntimeError("Не найден <video> элемент на странице.")
     state = session.execute_script(_STATE_SCRIPT)
     return float(state["currentTime"]) if state else 0.0
+
+
+def pause_playback(session) -> None:
+    """Pauses an unexpected resume without seeking or changing the playhead."""
+    if not session.execute_script(_PAUSE_SCRIPT):
+        raise RuntimeError("Не найден <video> элемент на странице.")
 
 
 # --------------------------------------------------------------------------
@@ -253,8 +267,9 @@ def wait_until_ready(session, timeout: float = 15.0) -> float:
             return time.monotonic() - started
         if state and not state["paused"]:
             # YouTube может возобновить воспроизведение сам (например, при
-            # переходе в полный экран): возвращаем паузу и позицию.
-            hold_at_start(session)
+            # переходе в полный экран). Останавливаем его без повторной перемотки:
+            # начальная позиция уже была установлена при первом удержании.
+            pause_playback(session)
         time.sleep(0.02)
     raise RuntimeError("YouTube не успел подготовить ролик к воспроизведению.")
 
