@@ -143,13 +143,33 @@ jobs:
 
           ### Audio Capture
 
-          - **Set an explicit capture latency target:** PulseAudio/PipeWire capture now requests a 50 ms latency instead of relying on the server's default buffer negotiation.
-          - **Preserved the existing YouTube recording lifecycle fixes:** Video identity checks, title resolution, and clean audio finalization remain in place.
+          - **Expanded Linux audio format negotiation:** PulseAudio/PipeWire capture now tests 12 prioritized profiles across 96 kHz, 48 kHz, and 44.1 kHz, using PCM24, Float32, PCM32 Integer, and PCM16.
+          - **Verified capture format before recording:** Linux preflight checks that the requested stream is registered on the selected monitor with the exact sample format, sample rate, and channel count before accepting a profile.
+          - **Preserved native WAV capture parameters:** WAV output uses the negotiated sample rate, channel count, and sample representation instead of assuming a fixed 96 kHz PCM24 format.
+          - **Improved FLAC and video audio handling:** FLAC retains the source sample rate, while PCM-compatible video containers use PCM24 at the actual capture sample rate. Containers that cannot carry this PCM format use an explicitly selected compatible fallback.
+          - **Expanded Windows WASAPI initialization fallback:** The Windows backend now tests 36 initialization configurations spanning 96 kHz, 48 kHz, and 44.1 kHz, with Float32, PCM24, and last-resort PCM16, across event-driven and polling modes and native or automatic format conversion.
 
-          ### Runtime and Diagnostics
+          ### Windows Reliability and Installation
 
-          - **Removed temporary audio and PipeWire diagnostic instrumentation from distributable packages:** AppImage, portable Windows executable, and Windows installer builds no longer include the diagnostic probes or verbose timing events.
-          - **Kept diagnostic modules and synthetic PulseAudio probes in the repository:** They remain available for module-level tests and CI without being shipped to end users.
+          - **Improved recording shutdown and cleanup:** The Windows stop path coordinates capture shutdown and Firefox termination more reliably.
+          - **Fixed Firefox process and profile cleanup:** The original Firefox process is closed after its profile has been copied, and shutdown handling includes a graceful termination path with a forceful fallback.
+          - **Improved per-user installation:** MSI and NSIS installers target the current user's installation scope and profile directories instead of requiring a machine-wide installation.
+
+          ### Interface and Localization
+
+          - **Set English as the default application language:** The application now starts with English selected unless a saved profile specifies another language.
+          - **Localized worker console output:** Background worker messages are translated according to the language selected in the application.
+          - **Improved initial window presentation:** The window remains hidden until its startup profile, geometry, and initial layout have been applied, avoiding a visible intermediate layout.
+          - **Improved container selection layout:** The audio/video container grid adjusts its column count to fit the available panel height.
+
+          ### Playback Synchronization
+
+          - **Introduced a dedicated YouTube playback synchronization layer:** New-video detection, playback holding, readiness checks, fullscreen layout stabilization, and capture-clock alignment are coordinated separately from the recording backends.
+
+          ### Validation
+
+          - **Expanded automated test coverage:** Added checks for capture-format negotiation, WAV format preservation, video PCM compatibility, Windows WASAPI initialization, stop behavior, installer scope, Firefox cleanup, and YouTube recording boundaries.
+          - **Retained platform-specific capture implementations:** Linux PulseAudio/PipeWire and Windows WASAPI continue to use their respective native capture and recovery paths.
 
           ## Release Assets
 
