@@ -166,6 +166,7 @@ jobs:
 
           ### Playback Synchronization
 
+          - **Fixed visible video playback rollback before recording starts:** Playback no longer visibly jumps back immediately before recording begins.
           - **Introduced a dedicated YouTube playback synchronization layer:** New-playback detection, playback holding, readiness checks, fullscreen layout stabilization, capture-clock alignment, and audio lead-in correction are coordinated separately from the recording backends.
 
           ### Validation
