@@ -100,11 +100,23 @@ def build_gdigrab_command(ffmpeg_bin: str, container_id: str, geom: dict, fps: i
     """Команда ffmpeg для захвата прямоугольника экрана в целевой видеокодек."""
     return [
         ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y",
+        # сохраняем системное время первого кадра для синхронизации со звуком
+        "-copyts",
         "-f", "gdigrab", "-framerate", str(fps),
         "-offset_x", str(geom["capture_x"]), "-offset_y", str(geom["capture_y"]),
         "-video_size", f"{geom['capture_width']}x{geom['capture_height']}",
         "-i", "desktop",
         *video_codec_args(container_id),
+        "-g", str(max(1, fps // 2)),  # частые опорные кадры для обрезки
+        # В первые секунды (там старт ролика) — опорный кадр каждые 0.1 с,
+        # чтобы стоп-кадр в начале обрезался почти полностью.
+        # Без B-кадров: иначе ffmpeg при обрезке (-ss + copy) уходит на опорный
+        # кадр раньше расчётного и звук расходится с картинкой.
+        "-bf", "0",
+        "-force_key_frames",
+        f"expr:lt(n,{fps * 6})*not(mod(n,{max(1, fps // 10)}))",
+        *(["-forced-idr", "1"] if container_id != "webm" else []),
+        "-flush_packets", "1",  # чтобы сразу было видно, что захват пошёл
         str(out_path),
     ]
 

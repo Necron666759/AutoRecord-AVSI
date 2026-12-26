@@ -66,8 +66,9 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import gui_profiles
+from playback_sync import DEFAULT_AUDIO_DELAY_MS, MAX_AUDIO_DELAY_MS
 import win_stdio
-from format_options import containers_for_service, compatible_audio_choices, get_container
+from format_options import DEFAULT_X264_PRESET, X264_PRESETS, containers_for_service, compatible_audio_choices, get_container
 from i18n import DEFAULT_LANGUAGE, LANGUAGES, container_label, tr
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -130,6 +131,9 @@ class RecorderGUI(tk.Tk):
         # где выбранный видео-контейнер это физически поддерживает, см.
         # format_options.VIDEO_PCM_CAPABLE).
         self.audio_container_var = tk.StringVar(value="")
+        self.preset_var = tk.StringVar(value=DEFAULT_X264_PRESET)
+        # '' = своё значение не задано, действует значение по умолчанию.
+        self.av_offset_var = tk.StringVar(value="")
         self.dest_var = tk.StringVar(value=str(Path.home()))
         self.url_var = tk.StringVar(value="")
         self.capture_fallback_var = tk.BooleanVar(value=False)  # --capture-mode device
@@ -224,8 +228,20 @@ class RecorderGUI(tk.Tk):
         # того, какие audio-контейнеры вообще совместимы с выбранным
         # видео-контейнером (format_options.compatible_audio_choices).
         tk.Label(opts, text=self._t("video_audio_label"), bg=BG).grid(row=3, column=0, sticky="w", pady=(6, 0))
-        self.audio_container_box = ttk.Combobox(opts, state="disabled", width=30)
-        self.audio_container_box.grid(row=3, column=1, sticky="w", padx=6, pady=(6, 0))
+        video_row = tk.Frame(opts, bg=BG)
+        video_row.grid(row=3, column=1, columnspan=2, sticky="w", padx=6, pady=(6, 0))
+        self.audio_container_box = ttk.Combobox(video_row, state="disabled", width=26)
+        self.audio_container_box.pack(side="left")
+        # Пресет x264: скорость кодирования против размера файла.
+        tk.Label(video_row, text=self._t("preset_label"), bg=BG).pack(side="left", padx=(12, 6))
+        self.preset_box = ttk.Combobox(
+            video_row, textvariable=self.preset_var, values=list(X264_PRESETS),
+            state="disabled", width=11,
+        )
+        self.preset_box.pack(side="left")
+        self.av_offset_btn = tk.Button(video_row, command=self._ask_av_offset, state="disabled")
+        self.av_offset_btn.pack(side="left", padx=(12, 0))
+        self._refresh_av_offset_label()
         self.audio_container_box.bind("<<ComboboxSelected>>", lambda e: self._on_audio_container_selected())
 
         opts.columnconfigure(1, weight=1)
@@ -308,6 +324,8 @@ class RecorderGUI(tk.Tk):
             "service": self.service_var.get(),
             "container": self.container_var.get(),
             "audio_container": self.audio_container_var.get(),
+            "x264_preset": self.preset_var.get(),
+            "av_offset_ms": self.av_offset_var.get(),
             "dest": self.dest_var.get(),
             "url": self.url_var.get(),
             "capture_fallback": self.capture_fallback_var.get(),
@@ -330,6 +348,11 @@ class RecorderGUI(tk.Tk):
         # контейнер, так что сохранённое значение будет корректно найдено
         # в списке совместимых, если оно всё ещё совместимо.
         self.audio_container_var.set(data.get("audio_container", ""))
+        preset = data.get("x264_preset")
+        self.preset_var.set(preset if preset in X264_PRESETS else DEFAULT_X264_PRESET)
+        offset = self._parse_av_offset(str(data.get("av_offset_ms", "")))
+        self.av_offset_var.set("" if offset is None else str(offset))
+        self._refresh_av_offset_label()
         self._refresh_audio_container_choices()
         width = data.get("window_width")
         height = data.get("window_height")
@@ -516,11 +539,56 @@ class RecorderGUI(tk.Tk):
         self.container_var.set(container_id)
         self._highlight_selected()
 
+    @staticmethod
+    def _parse_av_offset(text: str) -> int | None:
+        try:
+            value = int(text.strip())
+        except ValueError:
+            return None
+        return value if abs(value) <= MAX_AUDIO_DELAY_MS else None
+
+    def _refresh_av_offset_label(self) -> None:
+        # Показываем значение, которое реально получит запись.
+        value = self._parse_av_offset(self.av_offset_var.get())
+        if value is None:
+            value = self._parse_av_offset(os.environ.get("AVSI_AV_OFFSET_MS", ""))
+        if value is None:
+            value = DEFAULT_AUDIO_DELAY_MS
+        self.av_offset_btn.configure(text=self._t("av_offset_btn", value=value))
+
+    def _ask_av_offset(self) -> None:
+        answer = simpledialog.askstring(
+            self._t("av_offset_title"),
+            self._t("av_offset_prompt", limit=MAX_AUDIO_DELAY_MS, default=DEFAULT_AUDIO_DELAY_MS),
+            initialvalue=self.av_offset_var.get(), parent=self,
+        )
+        if answer is None:  # «Отмена»
+            return
+        value = self._parse_av_offset(answer)
+        if answer.strip() and value is None:
+            messagebox.showerror(self._t("error_title"),
+                                 self._t("av_offset_invalid", limit=MAX_AUDIO_DELAY_MS))
+            return
+        self.av_offset_var.set("" if value is None else str(value))
+        self._refresh_av_offset_label()
+
+    def _refresh_preset_state(self) -> None:
+        # Задержка звука применяется ко всем видео-контейнерам, включая webm.
+        container = get_container(self.container_var.get()) if self.container_var.get() else None
+        is_video = (self.service_var.get() == "youtube"
+                    and container is not None and container.kind == "video")
+        self.av_offset_btn.configure(state="normal" if is_video else "disabled")
+        # Пресет есть только у H.264: для webm и чистого аудио выбор неактивен.
+        usable = (self.service_var.get() == "youtube"
+                  and self.container_var.get() in {"mp4", "mkv", "avi", "mov", "flv", "3gp"})
+        self.preset_box.configure(state="readonly" if usable else "disabled")
+
     def _refresh_audio_container_choices(self) -> None:
         """Перестраивает список вариантов в audio_container_box под ТЕКУЩИЙ
         выбор видео-контейнера (container_var). Если выбран не видео-, а
         audio-контейнер (или вообще ничего не выбрано) — блок неактивен:
         выбор звука внутри видео просто не имеет смысла вне видеозаписи."""
+        self._refresh_preset_state()
         cid = self.container_var.get()
         container = get_container(cid) if cid else None
         is_video = container is not None and container.kind == "video"
@@ -707,13 +775,20 @@ class RecorderGUI(tk.Tk):
             return
 
         self._append_log(f"$ {' '.join(cmd)}\n")
+        if self.av_offset_var.get():
+            _WORKER_ENV["AVSI_AV_OFFSET_MS"] = self.av_offset_var.get()
+        elif "AVSI_AV_OFFSET_MS" in os.environ:
+            _WORKER_ENV["AVSI_AV_OFFSET_MS"] = os.environ["AVSI_AV_OFFSET_MS"]
+        else:
+            _WORKER_ENV.pop("AVSI_AV_OFFSET_MS", None)
         try:
             # stdin/stdout/stderr передаём ВСЕ явно: windowed-приложению без консоли
             # иначе нечего унаследовать (классическое «[WinError 6] неверный дескриптор»).
             self.proc = subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 bufsize=1, creationflags=_POPEN_CREATIONFLAGS,
-                env={**_WORKER_ENV, "AVSI_LANGUAGE": self.lang_var.get()}, **_WORKER_SUBPROCESS_KWARGS,
+                env={**_WORKER_ENV, "AVSI_LANGUAGE": self.lang_var.get(),
+                     "AVSI_X264_PRESET": self.preset_var.get()}, **_WORKER_SUBPROCESS_KWARGS,
             )
         except OSError as exc:
             messagebox.showerror(self._t("start_failed_title"), str(exc))

@@ -131,6 +131,8 @@ def start_video_capture(
             "-g", geometry,
             "-r", str(fps),
             *_wfrecorder_codec_flags(container_id),
+            "-p", f"g={max(1, fps // 2)}",
+            "-p", "bf=0",
             "-f", str(out_path),
         ]
         print(f"Захват видео запущен (wf-recorder / Wayland, {fps}fps)...")
@@ -140,10 +142,22 @@ def start_video_capture(
     display = os.environ.get("DISPLAY", ":0")
     cmd = [
         ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y",
+        # сохраняем системное время первого кадра для синхронизации со звуком
+        "-copyts",
         "-f", "x11grab", "-framerate", str(fps),
         "-video_size", f"{geom['capture_width']}x{geom['capture_height']}",
         "-i", f"{display}+{geom['capture_x']},{geom['capture_y']}",
         *video_codec_args(container_id),
+        "-g", str(max(1, fps // 2)),  # частые опорные кадры для обрезки
+        # В первые секунды (там старт ролика) — опорный кадр каждые 0.1 с,
+        # чтобы стоп-кадр в начале обрезался почти полностью.
+        # Без B-кадров: иначе ffmpeg при обрезке (-ss + copy) уходит на опорный
+        # кадр раньше расчётного и звук расходится с картинкой.
+        "-bf", "0",
+        "-force_key_frames",
+        f"expr:lt(n,{fps * 6})*not(mod(n,{max(1, fps // 10)}))",
+        *(["-forced-idr", "1"] if container_id != "webm" else []),
+        "-flush_packets", "1",  # чтобы сразу было видно, что захват пошёл
         str(out_path),
     ]
     print(f"Захват видео запущен (x11grab, {fps}fps)...")

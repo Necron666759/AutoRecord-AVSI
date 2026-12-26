@@ -111,6 +111,12 @@ from encode_helpers import (
     select_capture_profile,
 )
 from screen_capture import start_video_capture
+from playback_sync import (
+    AudioClock, audio_delay_seconds, cut_lead_in, hold_at_start, is_ad_showing, relay_with_clock, restore_player_ui,
+    apply_fullscreen_prefs, arm_playback_gate, wait_for_new_playback, wait_for_player_layout,
+    start_playback, trim_audio_start, video_start_time, wait_for_video_capture,
+    wait_until_ready,
+)
 from pipewire_diagnostics import collect_pipewire_snapshot
 
 
@@ -519,7 +525,7 @@ def _video_snapshot_matches(session, expected_info):
     return not changed, current
 
 
-def _wait_for_video_title(session, info, timeout=8.0, poll_interval=0.25):
+def _wait_for_video_title(session, info, timeout=3.0, poll_interval=0.25):
     """Wait for a stable title belonging to the newly detected YouTube item."""
     deadline = time.monotonic() + timeout
     expected_id = (info.get("videoId") or "").strip()
@@ -571,6 +577,15 @@ def try_maximize_and_fullscreen(session: GeckoSession) -> None:
     пытаемся перевести video-элемент в fullscreen (может не сработать без
     настоящего пользовательского жеста — тогда просто печатаем предупреждение
     позже, когда сравним rect-размер с videoWidth/videoHeight)."""
+    # Команда "развернуть окно" сначала выводит Firefox из полного экрана,
+    # поэтому в уже развёрнутом плеере не делаем ничего.
+    try:
+        if session.execute_script("return !!document.fullscreenElement;") is True:
+            wait_for_player_layout(session)
+            return
+    except Exception:
+        pass
+
     try:
         session_id = session.session_id
         import urllib.request as _u  # локальный импорт, чтобы не тянуть лишнее в основной код
@@ -583,12 +598,26 @@ def try_maximize_and_fullscreen(session: GeckoSession) -> None:
 
     try:
         session.execute_script("""
-            const el = document.querySelector('video');
-            if (el && el.requestFullscreen) { el.requestFullscreen().catch(() => {}); }
+            // На весь экран должен уходить весь плеер: если развернуть только
+            // <video>, меню проигрывателя в этом режиме не отрисовывается.
+            if (document.fullscreenElement) return;
+            const player = document.querySelector('#movie_player');
+            const button = player && player.querySelector('.ytp-fullscreen-button');
+            const fallback = () => {
+                if (document.fullscreenElement) return;
+                const target = player || document.querySelector('video');
+                if (target && target.requestFullscreen) target.requestFullscreen().catch(() => {});
+            };
+            if (button) {
+                button.click();
+                setTimeout(fallback, 100);
+            } else {
+                fallback();
+            }
         """)
     except Exception:
         pass
-    time.sleep(0.5)
+    wait_for_player_layout(session)
 
 
 def get_video_screen_geometry(session: GeckoSession) -> dict:
@@ -1093,7 +1122,8 @@ def _watch_parec_stdout_readable(parec_stdout, started_ns, timeout=10.0, poll_in
 
 def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: list,
                            block_bytes: int = _AUDIO_RELAY_BLOCK_BYTES,
-                           first_data_event=None, capture_profile=None) -> None:
+                           first_data_event=None, capture_profile=None,
+                           audio_clock=None) -> None:
     """Relay PCM without waiting for a full block in Python's buffered pipe reader."""
     profile = capture_profile
     sample_rate = profile.rate if profile is not None else _AUDIO_SAMPLE_RATE
@@ -1136,6 +1166,8 @@ def _relay_parec_to_ffmpeg(parec_stdout, ffmpeg_stdin, summary: dict, errors: li
             read_completed_ns = time.monotonic_ns()
 
             if chunk:
+                if audio_clock is not None:
+                    audio_clock.feed(len(chunk))
                 if first_stdout_ns is None:
                     first_stdout_ns = read_completed_ns
                     if first_data_event is not None:
@@ -1342,31 +1374,20 @@ def record_and_save_video(
 ) -> Path:
     capture_profile = capture_profile or RAW_CAPTURE_CANDIDATES[0]
     print("Автообнаружение видео (ждите начала воспроизведения)...")
-    deadline = time.monotonic() + 600
     previous_identity = getattr(session, "_autorecord_last_video_identity", None)
-    info = None
-    while time.monotonic() < deadline:
-        sample_host_before = time.monotonic()
-        candidate = session.execute_script(_ELEMENT_GEOMETRY_SCRIPT)
-        sample_host_after = time.monotonic()
-        if (
-            candidate is not None
-            and candidate.get("readyState", 0) >= 1
-            and not candidate.get("paused", True)
-            and _is_new_video(candidate, previous_identity)
-        ):
-            info = candidate
-            browser_perf_ms = info.get("browserPerfNowMs")
-            if isinstance(browser_perf_ms, (int, float)):
-                info["_browser_clock_offset"] = (
-                    (sample_host_before + sample_host_after) / 2.0
-                    - float(browser_perf_ms) / 1000.0
-                )
-                info["_browser_clock_uncertainty"] = (
-                    sample_host_after - sample_host_before
-                ) / 2.0
-            break
-        time.sleep(0.3)
+    info, sample_host_before, sample_host_after = wait_for_new_playback(
+        session, previous_identity, _ELEMENT_GEOMETRY_SCRIPT, _is_new_video,
+    )
+    if info is not None:
+        browser_perf_ms = info.get("browserPerfNowMs")
+        if isinstance(browser_perf_ms, (int, float)):
+            info["_browser_clock_offset"] = (
+                (sample_host_before + sample_host_after) / 2.0
+                - float(browser_perf_ms) / 1000.0
+            )
+            info["_browser_clock_uncertainty"] = (
+                sample_host_after - sample_host_before
+            ) / 2.0
     if info is None:
         raise TimeoutError("Не дождался начала нового видео.")
     capture_detected_at = time.monotonic()
@@ -1395,6 +1416,8 @@ def record_and_save_video(
         dest_dir, provisional_name, is_video, container_id,
     )
     capture_error = None
+    audio_clock = AudioClock(capture_profile.rate * capture_profile.frame_size)
+    video_spawned_at = play_started_at = None
 
     parec_proc = ffmpeg_audio_proc = ffmpeg_video_proc = None
     audio_relay_thread = None
@@ -1410,6 +1433,8 @@ def record_and_save_video(
             browser_perf_ms=info.get("browserPerfNowMs"), monitor_source=monitor_source,
             audio_format=capture_profile.parec_format, sample_rate=capture_profile.rate, channels=capture_profile.channels,
         )
+        # Держим ролик на паузе в начале, пока не готовы оба захвата.
+        info["currentTime"] = hold_at_start(session)
         parec_command = parec_raw_capture_args(monitor_source, capture_profile)
         parec_spawned_ns = time.monotonic_ns()
         parec_proc = subprocess.Popen(parec_command, stdout=subprocess.PIPE)
@@ -1446,7 +1471,7 @@ def record_and_save_video(
             readiness_thread.start()
         audio_relay_thread = threading.Thread(
             target=_relay_parec_to_ffmpeg,
-            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors, capture_profile.rate * _AUDIO_RELAY_BLOCK_MS // 1000 * capture_profile.frame_size, parec_first_data_event, capture_profile),
+            args=(parec_proc.stdout, ffmpeg_audio_proc.stdin, audio_relay_summary, audio_relay_errors, capture_profile.rate * _AUDIO_RELAY_BLOCK_MS // 1000 * capture_profile.frame_size, parec_first_data_event, capture_profile, audio_clock),
             name="avsi-youtube-audio-relay", daemon=True,
         )
         audio_relay_thread.start()
@@ -1467,6 +1492,30 @@ def record_and_save_video(
                   f"@ ({geom['capture_x']},{geom['capture_y']})  "
                   f"(нативное разрешение видео: {geom.get('videoWidth')}x{geom.get('videoHeight')})")
 
+
+        # --- видео: захват экрана прямо в целевой видеокодек (если выбран
+        # видео-контейнер) — бэкенд (x11grab / wf-recorder под Wayland)
+        # выбирается автоматически или явно флагом --display-server ---
+        if is_video:
+            video_spawned_at = time.time()
+            ffmpeg_video_proc = start_video_capture(
+                ffmpeg_bin, container_id, geom, args.fps, final_video_only,
+                display_server=getattr(args, "display_server", "auto"),
+            )
+        # Оба захвата стартуют параллельно, ждём их уже после запуска.
+        if not audio_clock.ready.wait(timeout=5):
+            raise RuntimeError("Захват звука не начал передавать данные.")
+        if is_video:
+            wait_for_video_capture(ffmpeg_video_proc, final_video_only)
+
+        buffering_wait = wait_until_ready(session)
+        print(f"Ожидание буферизации плеера (с): {buffering_wait:.3f}")
+        play_started_at = start_playback(session)
+        if info.get("_held_at"):
+            print(f"Задержка старта после нажатия play (с): {play_started_at - info['_held_at']:.3f}")
+
+        # Название узнаём уже во время воспроизведения: пока ролик на паузе,
+        # это ожидание было бы видно как задержка старта.
         title_wait_started = time.monotonic()
         detected_title = _wait_for_video_title(session, info)
         title_wait_elapsed = time.monotonic() - title_wait_started
@@ -1497,15 +1546,6 @@ def record_and_save_video(
         print(f"Обнаружено видео: \"{detected_title}\"")
         session._autorecord_last_video_identity = _video_identity(info)
 
-        # --- видео: захват экрана прямо в целевой видеокодек (если выбран
-        # видео-контейнер) — бэкенд (x11grab / wf-recorder под Wayland)
-        # выбирается автоматически или явно флагом --display-server ---
-        if is_video:
-            ffmpeg_video_proc = start_video_capture(
-                ffmpeg_bin, container_id, geom, args.fps, final_video_only,
-                display_server=getattr(args, "display_server", "auto"),
-            )
-
         print("Запись идёт — жду события окончания видео (Ctrl+C для отмены)...")
         # ВАЖНО: Ctrl+C / "Стоп" из GUI (SIGINT) прилетает СЮДА, пока мы
         # ждём естественного конца видео. Раньше KeyboardInterrupt отсюда
@@ -1531,6 +1571,11 @@ def record_and_save_video(
                 session._autorecord_ended_clock_uncertainty = info.get(
                     "_browser_clock_uncertainty", 0.0
                 )
+            if reason == "ended":
+                # Следующий ролик плейлиста подождёт на паузе, пока
+                # кодируется этот.
+                arm_playback_gate(
+                    session, session._autorecord_last_video_identity, seconds=600)
         except KeyboardInterrupt:
             reason = "interrupted"
             if stop_event is not None:
@@ -1555,6 +1600,7 @@ def record_and_save_video(
         capture_error = exc
     finally:
         print("Останавливаю захват...")
+        restore_player_ui(session)
         # SIGINT останавливает parec; relay дочитывает EOF и закрывает stdin FFmpeg.
         _stop_parec_capture(parec_proc)
         _audio_timing_event(
@@ -1625,6 +1671,22 @@ def record_and_save_video(
 
     if not raw_wav.exists() or raw_wav.stat().st_size == 0:
         raise RuntimeError("Аудиофайл записи пуст или не создан.")
+
+    # Совмещаем начало звука с первым кадром видео (без видео — со стартом плеера).
+    if audio_clock.t0 is not None:
+        if is_video:
+            sync_point = video_start_time(ffmpeg_bin, final_video_only, video_spawned_at)
+        else:
+            sync_point = play_started_at
+        if sync_point is not None:
+            delay = audio_delay_seconds() if is_video else 0.0
+            if delay:
+                print(f"Поправка синхронизации, задержка звука (мс): {delay * 1000:.0f}")
+            cut = (cut_lead_in(ffmpeg_bin, final_video_only, play_started_at - sync_point)
+                   if is_video else 0.0)
+            offset = cut + sync_point - delay - audio_clock.t0
+            print(f"Синхронизация: отрезаю {offset:.3f}s в начале аудио.")
+            trim_audio_start(ffmpeg_bin, raw_wav, offset)
 
     audio_frames = _wav_audio_frame_count(raw_wav)
     if audio_frames <= 0:
@@ -1849,6 +1911,8 @@ def main() -> int:
     if is_video:
         print(f"Аудио внутри видео: {args.audio_container or 'не выбран -> WAV 96kHz/24bit (где это поддерживает контейнер)'}")
 
+    if not use_profile_copy and not args.no_profile_copy:
+        apply_fullscreen_prefs(profile_path)  # кэшированная копия профиля
     print("Запускаю geckodriver + firefox-bin...")
     session = GeckoSession(
         profile_path, headless=args.headless, firefox_binary=firefox_binary,
