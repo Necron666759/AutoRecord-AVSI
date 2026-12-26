@@ -25,10 +25,70 @@ MAX_AUDIO_DELAY_MS = 500
 
 _AD_SCRIPT = "return !!document.querySelector('.html5-video-player.ad-showing');"
 
-_HOLD_SCRIPT = """
+# Единый владелец паузы. От обнаружения нового ролика до команды старта
+# (g.held) любой play() гасится здесь же, и только _PLAY_SCRIPT (старт) или
+# _RELEASE_SCRIPT (это оказался не тот ролик) снимают удержание.
+# Пауза ставится через API плеера YouTube: пауза одного только <video> плееру
+# неизвестна, и он возобновляет ролик сам.
+_GUARD_JS = """
+let g = window.__avsiGate;
+if (!g) {
+    g = window.__avsiGate = {previous: '', armedUntil: 0, held: false, starting: false,
+                             heldAt: 0, skip: '', blocked: 0};
+    g.isNew = el => {
+        let data = {};
+        try { data = document.querySelector('ytd-player').player_.getVideoData() || {}; }
+        catch (_) {}
+        const id = new URLSearchParams(location.search).get('v') || data.video_id || '';
+        const src = el.currentSrc || el.src || '';
+        const identity = id && src ? id + '::' + src : id || src;
+        if (!identity || identity === g.previous) return false;
+        const cut = g.previous.indexOf('::');
+        if (cut >= 0 && id && id === g.previous.slice(0, cut)) {
+            const oldSrc = g.previous.slice(cut + 2);
+            return !!(src && oldSrc && src !== oldSrc && el.currentTime <= 5);
+        }
+        return true;
+    };
+    g.isAd = () => !!document.querySelector('.html5-video-player.ad-showing');
+    // Вызывает метод плеера YouTube; false, если он недоступен.
+    g.player = (el, name) => {
+        try {
+            const node = el.closest('.html5-video-player');
+            const api = node.wrappedJSObject || node;
+            if (typeof api[name] !== 'function') return false;
+            api[name]();
+            return true;
+        } catch (_) { return false; }
+    };
+    g.pause = el => { g.player(el, 'pauseVideo'); el.pause(); };
+    g.hold = () => {
+        if (!g.held) { g.held = true; g.heldAt = Date.now(); g.blocked = 0; }
+    };
+    document.addEventListener('play', event => {
+        const el = event.target;
+        if (Date.now() > g.armedUntil || el !== document.querySelector('video') || g.isAd()) return;
+        if (g.held) {
+            g.blocked++;
+        } else {
+            // Только страницы ролика: превью на главной не трогаем.
+            if (!/^\\/(watch|shorts\\/)/.test(location.pathname)) return;
+            if ((el.currentSrc && el.currentSrc === g.skip) || !g.isNew(el)) return;
+            g.hold();
+        }
+        g.pause(el);
+    }, true);
+}
+"""
+
+_HOLD_SCRIPT = _GUARD_JS + """
 const el = document.querySelector('video');
 if (!el) return false;
-el.pause();
+// Срок удержания - страховка: при сбое программы ролик не останется запертым.
+g.hold();
+g.starting = true;
+g.armedUntil = Date.now() + 30000;
+g.pause(el);
 // Убираем элементы управления, видимые на паузе: иначе они попадут в кадр.
 if (!document.getElementById('avsi-hide-ui')) {
     const style = document.createElement('style');
@@ -46,14 +106,6 @@ if (Number.isFinite(el.duration) && el.currentTime > 0.05
 return true;
 """
 
-# An unexpected resume must be stopped without moving the playhead.
-_PAUSE_SCRIPT = """
-const el = document.querySelector('video');
-if (!el) return false;
-el.pause();
-return true;
-"""
-
 _STATE_SCRIPT = """
 const el = document.querySelector('video');
 if (!el) return null;
@@ -62,8 +114,14 @@ return {paused: !!el.paused, seeking: !!el.seeking,
 """
 
 _PLAY_SCRIPT = """
+const g = window.__avsiGate;
 const el = document.querySelector('video');
-if (el) { el.play().catch(() => {}); }
+let blocked = 0, api = false;
+if (g) { blocked = g.blocked; g.held = g.starting = false; g.armedUntil = 0; }
+if (el) {
+    api = !!g && g.player(el, 'playVideo');
+    el.play().catch(() => {});
+}
 // Меню плеера скрыто только на время старта. Через секунду первое движение
 // мыши или выход из полноэкранного режима (Esc) возвращает его.
 if (window.__avsiRestoreUi) window.__avsiRestoreUi();
@@ -82,9 +140,13 @@ const timer = setTimeout(() => { armed = true; }, 1000);
 document.addEventListener('mousemove', onMove, true);
 document.addEventListener('fullscreenchange', onFullscreen, true);
 window.__avsiRestoreUi = restore;
+return {blocked: blocked, api: api};
 """
 
 _RESTORE_SCRIPT = """
+// Снимаем только незавершённый старт: ожидание следующего ролика не трогаем.
+const g = window.__avsiGate;
+if (g && g.starting) { g.held = g.starting = false; g.armedUntil = 0; }
 if (window.__avsiRestoreUi) window.__avsiRestoreUi();
 const style = document.getElementById('avsi-hide-ui');
 if (style) style.remove();
@@ -106,12 +168,6 @@ def hold_at_start(session) -> float:
     return float(state["currentTime"]) if state else 0.0
 
 
-def pause_playback(session) -> None:
-    """Pauses an unexpected resume without seeking or changing the playhead."""
-    if not session.execute_script(_PAUSE_SCRIPT):
-        raise RuntimeError("Не найден <video> элемент на странице.")
-
-
 # --------------------------------------------------------------------------
 # Быстрый старт: перехват play() прямо в странице
 # --------------------------------------------------------------------------
@@ -120,41 +176,10 @@ _GATE_POLL_SECONDS = 0.02
 
 # Обработчик ставится в фазе перехвата и ставит новый ролик на паузу в тот же
 # момент, когда тот начинает играть, не дожидаясь опроса из Python.
-_GATE_SCRIPT = """
-let g = window.__avsiGate;
-if (!g) {
-    g = window.__avsiGate = {previous: '', armedUntil: 0, held: false, heldAt: 0, skip: ''};
-    g.isNew = el => {
-        let data = {};
-        try { data = document.querySelector('ytd-player').player_.getVideoData() || {}; }
-        catch (_) {}
-        const id = new URLSearchParams(location.search).get('v') || data.video_id || '';
-        const src = el.currentSrc || el.src || '';
-        const identity = id && src ? id + '::' + src : id || src;
-        if (!identity || identity === g.previous) return false;
-        const cut = g.previous.indexOf('::');
-        if (cut >= 0 && id && id === g.previous.slice(0, cut)) {
-            const oldSrc = g.previous.slice(cut + 2);
-            return !!(src && oldSrc && src !== oldSrc && el.currentTime <= 5);
-        }
-        return true;
-    };
-    g.isAd = () => !!document.querySelector('.html5-video-player.ad-showing');
-    document.addEventListener('play', event => {
-        const el = event.target;
-        if (Date.now() > g.armedUntil || el !== document.querySelector('video')) return;
-        // Только страницы ролика: превью на главной не трогаем.
-        if (!/^\\/(watch|shorts\\/)/.test(location.pathname)) return;
-        if (g.isAd() || (el.currentSrc && el.currentSrc === g.skip) || !g.isNew(el)) return;
-        el.pause();
-        g.held = true;
-        g.heldAt = Date.now();
-    }, true);
-}
+_GATE_SCRIPT = _GUARD_JS + """
 g.previous = arguments[0];
 g.armedUntil = Date.now() + arguments[1];
 const el = document.querySelector('video');
-if (g.held && (!el || !el.paused)) g.held = false;
 return {
     held: g.held,
     heldAt: g.heldAt,
@@ -166,7 +191,7 @@ _RELEASE_SCRIPT = """
 const g = window.__avsiGate;
 const el = document.querySelector('video');
 if (g) { g.held = false; g.skip = el ? el.currentSrc : ''; }
-if (el) el.play().catch(() => {});
+if (el) { if (g) g.player(el, 'playVideo'); el.play().catch(() => {}); }
 """
 
 _DISARM_SCRIPT = """
@@ -195,7 +220,8 @@ def wait_for_new_playback(session, previous_identity, geometry_script, is_new,
             if candidate is not None and candidate.get("readyState", 0) >= 1:
                 fresh = is_new(candidate, previous_identity) and not is_ad_showing(session)
                 if fresh and (held or not candidate.get("paused", True)):
-                    session.execute_script(_DISARM_SCRIPT)
+                    if not held:
+                        session.execute_script(_DISARM_SCRIPT)
                     if held:
                         candidate["_held_at"] = signal_state["heldAt"] / 1000.0
                     return candidate, before, after
@@ -267,9 +293,8 @@ def wait_until_ready(session, timeout: float = 15.0) -> float:
             return time.monotonic() - started
         if state and not state["paused"]:
             # YouTube может возобновить воспроизведение сам (например, при
-            # переходе в полный экран). Останавливаем его без повторной перемотки:
-            # начальная позиция уже была установлена при первом удержании.
-            pause_playback(session)
+            # переходе в полный экран): возвращаем паузу и позицию.
+            hold_at_start(session)
         time.sleep(0.02)
     raise RuntimeError("YouTube не успел подготовить ролик к воспроизведению.")
 
@@ -277,7 +302,10 @@ def wait_until_ready(session, timeout: float = 15.0) -> float:
 def start_playback(session, timeout: float = 10.0) -> float:
     """Запускает воспроизведение. Возвращает time.time() момента команды."""
     started = time.time()
-    session.execute_script(_PLAY_SCRIPT)
+    result = session.execute_script(_PLAY_SCRIPT)
+    if isinstance(result, dict):
+        if not result.get("api"):
+            print("WARNING: API плеера YouTube недоступен, пауза держится только на <video>.")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         state = session.execute_script(_STATE_SCRIPT)

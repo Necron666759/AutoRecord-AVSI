@@ -375,6 +375,7 @@ _CONSOLE_EN_EXTRA_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("WARNING: неверное значение AVSI_AV_OFFSET_MS:", "WARNING: invalid AVSI_AV_OFFSET_MS value:"),
     ("Ожидание буферизации плеера (с):", "Waiting for the player to buffer (s):"),
     ("Задержка старта после нажатия play (с):", "Start delay after pressing play (s):"),
+    ("WARNING: API плеера YouTube недоступен, пауза держится только на <video>.", "WARNING: YouTube player API is unavailable; the pause relies on <video> only."),
     ("Синхронизация: отрезаю", "Sync: trimming"),
     ("в начале аудио.", "from the start of the audio."),
     ("Ожидаю опустошения аудиобуфера PulseAudio:", "Waiting for the PulseAudio audio buffer to drain:"),
