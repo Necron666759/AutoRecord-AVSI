@@ -143,28 +143,30 @@ jobs:
 
           ### Audio Capture
 
-          - **Expanded Linux audio format negotiation:** PulseAudio/PipeWire capture now tests 12 prioritized profiles across 96 kHz, 48 kHz, and 44.1 kHz, using PCM24, Float32, PCM32 Integer, and PCM16.
-          - **Verified capture format before recording:** Linux preflight checks that the requested stream is registered on the selected monitor with the exact sample format, sample rate, and channel count before accepting a profile.
-          - **Preserved native WAV capture parameters:** WAV output uses the negotiated sample rate, channel count, and sample representation instead of assuming a fixed 96 kHz PCM24 format.
-          - **Improved FLAC and video audio handling:** FLAC retains the source sample rate, while PCM-compatible video containers use PCM24 at the actual capture sample rate. Containers that cannot carry this PCM format use an explicitly selected compatible fallback.
-          - **Expanded Windows WASAPI initialization fallback:** The Windows backend now tests 36 initialization configurations spanning 96 kHz, 48 kHz, and 44.1 kHz, with Float32, PCM24, and last-resort PCM16, across event-driven and polling modes and native or automatic format conversion.
+          - **Expanded Linux audio format negotiation:** PulseAudio/PipeWire capture tests 12 prioritized profiles across 96 kHz, 48 kHz, and 44.1 kHz, using PCM24, Float32, PCM32 Integer, and PCM16 representations.
+          - **Verified capture format before recording:** Linux preflight checks that the requested stream is registered on the selected monitor with the expected sample format, sample rate, and channel count before accepting a profile.
+          - **Preserved native WAV capture parameters:** WAV output retains the negotiated sample rate, channel count, and sample representation instead of assuming a fixed 96 kHz PCM24 format.
+          - **Improved FLAC and video audio handling:** FLAC retains the source sample rate. PCM-compatible video containers use PCM24 at the actual capture sample rate; containers with different codec constraints use a compatible audio fallback.
+          - **Expanded Windows WASAPI initialization fallback:** The Windows backend tests 36 initialization configurations spanning 96 kHz, 48 kHz, and 44.1 kHz, with Float32, PCM24, and fallback PCM16 options across event-driven and polling modes and native or automatic format conversion.
 
           ### Windows Reliability and Installation
 
-          - **Improved recording shutdown and cleanup:** The Windows stop path coordinates capture shutdown and Firefox termination more reliably.
-          - **Fixed Firefox process and profile cleanup:** The original Firefox process is closed after its profile has been copied, and shutdown handling includes a graceful termination path with a forceful fallback.
-          - **Improved per-user installation:** MSI and NSIS installers target the current user's installation scope and profile directories instead of requiring a machine-wide installation.
+          - **Improved recording shutdown:** The Windows stop path coordinates audio/video capture shutdown and Firefox termination more reliably.
+          - **Improved Firefox process and profile cleanup:** The original Firefox process is closed after its profile has been copied when it can be identified unambiguously; shutdown also uses graceful termination with a forceful fallback when required.
+          - **Improved per-user installation:** The Windows Setup installer targets the current user's installation scope and profile directories rather than requiring a machine-wide installation.
 
           ### Interface and Localization
 
-          - **Set English as the default application language:** The application now starts with English selected unless a saved profile specifies another language.
-          - **Localized worker console output:** Background worker messages are translated according to the language selected in the application.
+          - **Set English as the default application language:** The application starts in English unless a saved profile specifies another language.
+          - **Localized worker console output:** Background worker messages follow the language selected in the application.
           - **Improved initial window presentation:** The window remains hidden until its startup profile, geometry, and initial layout have been applied, avoiding a visible intermediate layout.
           - **Improved container selection layout:** The audio/video container grid adjusts its column count to fit the available panel height.
+          - **Added video encoding preset selection:** Users can select an x264 preset from `ultrafast` through `veryslow`; `veryfast` remains the default.
+          - **Added configurable A/V offset:** Users can adjust audio/video timing offset, and both the selected preset and offset are saved in application profiles.
 
           ### Playback Synchronization
 
-          - **Introduced a dedicated YouTube playback synchronization layer:** New-video detection, playback holding, readiness checks, fullscreen layout stabilization, and capture-clock alignment are coordinated separately from the recording backends.
+          - **Introduced a dedicated YouTube playback synchronization layer:** New-playback detection, playback holding, readiness checks, fullscreen layout stabilization, capture-clock alignment, and audio lead-in correction are coordinated separately from the recording backends.
 
           ### Validation
 
