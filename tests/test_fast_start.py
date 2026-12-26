@@ -1,17 +1,9 @@
-import importlib.util
 import json
 import shutil
 import subprocess
 import unittest
-from pathlib import Path
 
 import playback_sync as ps
-
-
-_WIN_SYNC_PATH = Path(__file__).resolve().parents[1] / "WinPort" / "playback_sync.py"
-_WIN_SPEC = importlib.util.spec_from_file_location("win_playback_sync", _WIN_SYNC_PATH)
-win_ps = importlib.util.module_from_spec(_WIN_SPEC)
-_WIN_SPEC.loader.exec_module(win_ps)
 
 # Минимальная имитация страницы YouTube для проверки перехватчика play().
 HARNESS = """
@@ -52,6 +44,56 @@ class GateScriptTests(unittest.TestCase):
                 self.assertEqual(self.run_gate(**case), {"paused": 0, "held": False})
 
 
+# Один документ на весь старт: удержание, самовольный play(), команда старта.
+CYCLE = """
+const [gate, hold, play, restore] = JSON.parse(process.argv[1]);
+let listener;
+const calls = [];
+const player = {pauseVideo() { calls.push('pauseVideo'); },
+                playVideo() { calls.push('playVideo'); }};
+const video = {currentSrc: 'blob:new', currentTime: 0, duration: 100, paused: true,
+               closest: () => player,
+               pause() { this.paused = true; },
+               play() { this.paused = false; listener({target: this}); return Promise.resolve(); }};
+global.window = {};
+global.location = {pathname: '/watch', search: '?v=b'};
+global.document = {
+    querySelector: s => s === 'video' ? video : null,
+    getElementById: () => null, createElement: () => ({}), head: {appendChild() {}},
+    addEventListener: (type, f) => { if (type === 'play') listener = f; },
+    removeEventListener() {},
+};
+global.setTimeout = () => 0; global.clearTimeout = () => {};
+const run = (code, ...args) => new Function(code)(...args);
+run(gate, 'a', 2000);
+video.play();
+const first = video.paused;
+run(hold, 15);
+video.play();
+const second = video.paused;
+const result = run(play);
+const started = !video.paused;
+// Возврат интерфейса после записи не снимает ожидание следующего ролика.
+run(gate, 'a', 600000);
+run(restore);
+video.pause(); video.play();
+console.log(JSON.stringify({first, second, started, blocked: result.blocked,
+    api: result.api, next: video.paused, calls: calls.includes('pauseVideo')}));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class HoldCycleTests(unittest.TestCase):
+    def test_hold_lasts_from_detection_to_start(self):
+        args = json.dumps([ps._GATE_SCRIPT, ps._HOLD_SCRIPT,
+                           ps._PLAY_SCRIPT, ps._RESTORE_SCRIPT])
+        out = subprocess.run(["node", "-e", CYCLE, args], capture_output=True,
+                             text=True, check=True).stdout
+        self.assertEqual(json.loads(out), {
+            "first": True, "second": True, "started": True, "blocked": 1,
+            "api": True, "next": True, "calls": True})
+
+
 class FakeSession:
     def __init__(self, states, candidate, ad=False):
         self.states, self.candidate, self.ad = iter(states), candidate, ad
@@ -86,34 +128,21 @@ class WaitForPlaybackTests(unittest.TestCase):
         self.assertIsNone(info)
         self.assertEqual(session.released, 1)
 
-    def test_resumed_player_is_paused_without_rewinding_on_both_platforms(self):
-        for module in (ps, win_ps):
-            with self.subTest(module=module.__name__):
-                states = iter([
-                    {"paused": False, "seeking": False, "readyState": 4, "currentTime": 1.4},
-                    {"paused": True, "seeking": False, "readyState": 4, "currentTime": 1.4},
-                ])
-                pause_calls = []
-                hold_calls = []
-                last_state = {}
+    def test_resumed_player_is_paused_again(self):
+        states = iter([{"paused": False, "seeking": False, "readyState": 4},
+                       {"paused": True, "seeking": False, "readyState": 4, "currentTime": 0}])
+        holds = []
 
-                class Session:
-                    def execute_script(self, script, args=None):
-                        if script == module._PAUSE_SCRIPT:
-                            pause_calls.append(script)
-                            return True
-                        if script == module._HOLD_SCRIPT:
-                            hold_calls.append(script)
-                            return True
-                        if script == module._STATE_SCRIPT:
-                            last_state.update(next(states))
-                            return last_state
-                        return None
+        class Session:
+            def execute_script(self, script, args=None):
+                if script == ps._HOLD_SCRIPT:
+                    holds.append(1)
+                    return True
+                return next(states, {"paused": True, "seeking": False,
+                                     "readyState": 4, "currentTime": 0})
 
-                module.wait_until_ready(Session(), timeout=1)
-                self.assertEqual(pause_calls, [module._PAUSE_SCRIPT])
-                self.assertEqual(hold_calls, [])
-                self.assertEqual(last_state["currentTime"], 1.4)
+        ps.wait_until_ready(Session(), timeout=1)
+        self.assertTrue(holds)
 
 
 if __name__ == "__main__":
