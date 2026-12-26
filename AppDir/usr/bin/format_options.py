@@ -32,6 +32,8 @@ ffmpeg-аргументы. Используется:
 
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -168,17 +170,25 @@ AUDIO_CONTAINERS: list[ContainerOption] = [
 # перекодирования); отдельно записанный звук (см. ниже) сшивается с этим
 # видео в один финальный файл на отдельном шаге (-c:v copy на этом шаге,
 # т.е. видео просто копируется как есть, без повторного кодирования).
+# Кодирование идёт в реальном времени, пока Firefox декодирует ролик.
+# Чем медленнее пресет x264, тем меньше файл и выше нагрузка на CPU.
+# Пресет выбирается в окне программы (переменная AVSI_X264_PRESET).
+X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast",
+                "medium", "slow", "slower", "veryslow")
+DEFAULT_X264_PRESET = "veryfast"
 _VIDEO_CODEC_ARGS: dict[str, list[str]] = {
-    "mp4": ["-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p"],
-    "mkv": ["-c:v", "libx264", "-preset", "slow", "-crf", "14", "-pix_fmt", "yuv420p"],
-    "webm": ["-c:v", "libvpx-vp9", "-crf", "18", "-b:v", "0"],
-    "avi": ["-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p"],
-    "mov": ["-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p"],
-    "flv": ["-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p"],
+    "mp4": ["-c:v", "libx264", "-preset", DEFAULT_X264_PRESET, "-crf", "16", "-pix_fmt", "yuv420p"],
+    "mkv": ["-c:v", "libx264", "-preset", DEFAULT_X264_PRESET, "-crf", "14", "-pix_fmt", "yuv420p"],
+    "webm": ["-c:v", "libvpx-vp9", "-crf", "18", "-b:v", "0",
+             "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1",
+             "-pix_fmt", "yuv420p"],
+    "avi": ["-c:v", "libx264", "-preset", DEFAULT_X264_PRESET, "-crf", "16", "-pix_fmt", "yuv420p"],
+    "mov": ["-c:v", "libx264", "-preset", DEFAULT_X264_PRESET, "-crf", "16", "-pix_fmt", "yuv420p"],
+    "flv": ["-c:v", "libx264", "-preset", DEFAULT_X264_PRESET, "-crf", "18", "-pix_fmt", "yuv420p"],
     # 3GP исторически мобильный формат с жёсткими ограничениями кодеков у
     # некоторых плееров; ffmpeg допускает h264 baseline, что даёт максимум
     # практически достижимого качества в этом контейнере.
-    "3gp": ["-c:v", "libx264", "-profile:v", "baseline", "-preset", "slow",
+    "3gp": ["-c:v", "libx264", "-profile:v", "baseline", "-preset", DEFAULT_X264_PRESET,
             "-crf", "20", "-pix_fmt", "yuv420p"],
 }
 
@@ -197,7 +207,11 @@ FFMPEG_MUXER_NAME: dict[str, str] = {
 def video_codec_args(container_id: str) -> list[str]:
     if container_id not in _VIDEO_CODEC_ARGS:
         raise ValueError(f"Неизвестный видео-контейнер: {container_id}")
-    return list(_VIDEO_CODEC_ARGS[container_id])
+    args = list(_VIDEO_CODEC_ARGS[container_id])
+    preset = os.environ.get("AVSI_X264_PRESET", "")
+    if "-preset" in args and preset in X264_PRESETS:
+        args[args.index("-preset") + 1] = preset
+    return args
 
 
 # --------------------------------------------------------------------------

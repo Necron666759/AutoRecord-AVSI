@@ -375,9 +375,12 @@ def pump_packets(
 ) -> None:
     """Читает пакеты, пока не сработает stop_event. Если пакетов нет дольше
     gap_threshold с (WASAPI loopback молчит при отсутствии звука), дописывает
-    нули, чтобы длительность записи совпадала с настенным временем."""
+    нули, чтобы длительность записи совпадала с настенным временем.
+    Перед первым пакетом после тишины недостача дописывается полностью, чтобы
+    звук не сдвигался раньше своего настоящего момента."""
     t0 = clock()
     frames = 0
+    after_silence = True
     while not stop_event.is_set():
         got = False
         while not stop_event.is_set():
@@ -385,6 +388,16 @@ def pump_packets(
             if pkt is None:
                 break
             got = True
+            if after_silence:
+                after_silence = False
+                # Конец пакета соответствует «сейчас».
+                missing = int((clock() - t0) * rate) - frames - len(pkt) // bytes_per_frame
+                if missing > 0.02 * rate:
+                    frames += missing
+                    while missing > 0:
+                        step = min(missing, rate)
+                        sink(bytes(step * bytes_per_frame))
+                        missing -= step
             frames += len(pkt) // bytes_per_frame
             if on_packet is not None:
                 on_packet(pkt)
@@ -392,6 +405,7 @@ def pump_packets(
         if not got:
             deficit = (clock() - t0) * rate - frames
             if deficit > gap_threshold * rate:
+                after_silence = True
                 n = int(deficit - gap_margin * rate)
                 while n > 0:
                     step = min(n, rate)  # не больше 1 с за раз
@@ -650,6 +664,7 @@ class _BaseCapture:
         self.total_frames = 0       # кадры из WASAPI-пакетов (включая silent-пакеты)
         self.packet_count = 0
         self.event_wakeups = 0
+        self.started_at: "float | None" = None   # time.time() нулевого кадра
         self.polling_fallback = False
         self.error: "BaseException | None" = None
         self._stream = ByteStream()
@@ -828,6 +843,7 @@ class _BaseCapture:
             if chunk.count(0) != len(chunk):
                 self.audible_frames += frames
 
+        self.started_at = time.time()
         pump_packets(next_packet, waiter, self._stream.write, self._stop,
                      attempt.fmt.rate, bpf, on_packet=on_packet)
         self.event_wakeups = waiter.event_wakeups

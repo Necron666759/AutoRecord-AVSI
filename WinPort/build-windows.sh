@@ -263,10 +263,10 @@ if [ "$SKIP_PORTABLE" -eq 0 ]; then
 
     echo "Устанавливаю/обновляю зависимости внутри Wine-Python (pip)..."
     WINE_PY -m ensurepip --upgrade >/dev/null 2>&1 || true
-    WINE_PY -m pip install --upgrade pip wheel >/dev/null
+    WINE_PY -m pip install --no-warn-script-location --upgrade pip wheel >/dev/null
     # Рантайм-зависимостей у программы нет (WASAPI-захват — чистый ctypes,
     # см. win_audio_loopback.py); pyinstaller — сборщик exe.
-    WINE_PY -m pip install --upgrade pyinstaller
+    WINE_PY -m pip install --no-warn-script-location --upgrade pyinstaller
     echo "Зависимости установлены."
 
     # ========================================================================
@@ -301,6 +301,7 @@ if [ "$SKIP_PORTABLE" -eq 0 ]; then
         --hidden-import auto_record_suno \
         --hidden-import auto_record_youtube \
         --hidden-import screen_capture \
+        --hidden-import playback_sync \
         --hidden-import win_audio_loopback \
         --hidden-import win_audio_devices \
         --hidden-import win_process \
