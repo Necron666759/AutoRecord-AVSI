@@ -58,6 +58,6 @@ If you are not signed in to the service in your main Firefox profile, the record
 
 Donate $5 to buy food for a cat:
 <br>
-USDT(ERC): 0x8B3932c267cE58a1d9726cbbFBF7122e62D25Caf<br>
+USDT(ERC20): 0x8B3932c267cE58a1d9726cbbFBF7122e62D25Caf<br>
 BTC(BEP20): 0x8B3932c267cE58a1d9726cbbFBF7122e62D25Caf<br>
 SOL(SOL): AfGRgLwPucFAv3RXisHh5QPbxtXeX4LLWnQji3gqu1Sw<br>
