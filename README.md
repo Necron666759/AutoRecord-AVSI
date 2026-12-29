@@ -1,18 +1,14 @@
-⚠️⚠️ **ПРАВОВОЕ УВЕДОМЛЕНИЕ — НАЗНАЧЕНИЕ И ДОПУСТИМОЕ ИСПОЛЬЗОВАНИЕ**
+⚠️⚠️⚠️ **LEGAL NOTICE — PURPOSE AND PERMITTED USE** ⚠️⚠️⚠️
 
-AutoRecord-AVSI предоставляется исключительно для ознакомительных и развлекательных целей. Программа является инструментом записи аудио- и видеопотока и сама по себе не предоставляет пользователю каких-либо прав на доступ к материалам, их воспроизведение, запись, копирование, распространение или иное использование.
+AutoRecord-AVSI is intended solely for informational, educational, and entertainment purposes. Its author and developers do not encourage or endorse violations of applicable laws, copyright or related rights, or the terms of service and rules of Suno, YouTube, or any other third-party service.
 
-Автор программы не призывает, не поощряет, не санкционирует и не одобряет нарушение законодательства, авторских и смежных прав, условий пользовательских соглашений, правил платформ или иных обязательных требований, установленных Suno, YouTube либо любыми другими сторонними сервисами. Наличие функциональной возможности записи не означает разрешения на запись конкретного материала и не является подтверждением того, что такое действие допускается соответствующим сервисом или правообладателем.
+The Program is a technical tool only. Users are solely responsible for how they use it, for the legality of any recordings they make, and for any subsequent use of the resulting materials, including compliance with third-party rights and the terms of the relevant platforms. The availability of a recording function does not constitute permission to record or use any particular content.
 
-**Пользователь самостоятельно и в полном объёме отвечает за законность использования программы и полученных с её помощью материалов**, включая наличие необходимых прав, разрешений и согласий, а также за соблюдение применимого законодательства и действующих правил соответствующих платформ. До начала записи пользователь обязан самостоятельно ознакомиться с применимыми условиями использования и убедиться, что выбранный способ использования программы им не противоречит.
+❗❗❗ **LIMITATION OF LIABILITY** ❗❗❗
 
-❗❗ **ОГРАНИЧЕНИЕ ОТВЕТСТВЕННОСТИ**
+To the maximum extent permitted by applicable law, the author and developers of the Program shall not be liable for any consequences arising from its use, including the blocking, suspension, or restriction of user accounts, removal of content, claims by rights holders or third-party services, or any resulting losses or damages.
 
-В максимально допустимой применимым законодательством степени автор программы, её разработчики и лица, участвовавшие в её создании или распространении, не несут ответственности за действия пользователя, выбранный им способ применения программы и последствия такого применения. В частности, они не отвечают за блокировку, ограничение или приостановление доступа к учётным записям пользователя, удаление материалов, предъявление претензий правообладателями или сторонними сервисами, а также за любые связанные с этим убытки, потери или иные неблагоприятные последствия, возникшие вследствие использования программы или нарушения пользователем условий сторонних сервисов.
-
-Программа предоставляется «как есть» (AS IS), без каких-либо гарантий, явных или подразумеваемых, в пределах, допускаемых применимым законодательством. Пользователь принимает на себя риск её использования и самостоятельно оценивает возможные правовые и технические последствия.
-
-**Используя AutoRecord-AVSI, пользователь подтверждает, что ознакомился с настоящим уведомлением и принимает на себя ответственность за соблюдение всех применимых требований.** Настоящее уведомление не ограничивает права и гарантии, которые не могут быть исключены или ограничены в соответствии с применимым законодательством.
+The Program is provided **“AS IS”**, without warranties of any kind, express or implied, to the extent permitted by applicable law. Users are responsible for assessing the risks and consequences of their actions. By using the Program, users acknowledge this notice and accept responsibility for complying with all applicable requirements.
 
 # Auto Record — Audio/Video Stream Interceptor
 
