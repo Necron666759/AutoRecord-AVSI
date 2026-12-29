@@ -1,3 +1,7 @@
+⚠️⚠️ **Программа предназначена исключительно для развлекательных и ознакомительных целей. Её автор не преследует и не одобряет нарушение пользовательских политик, установленных конечными сервисами Suno и YouTube.**
+
+❗❗ **Автор программы не несёт ответственности за возможную потерю или блокировку учётной записи пользователя на том или ином сервисе в связи с нарушением пользовательского соглашения.**
+
 # Auto Record — Audio/Video Stream Interceptor
 
 Automated recorder for **Suno** tracks and **YouTube** audio/video, using a dedicated isolated Firefox instance to capture only the selected browser's audio and, for video, its screen output.
